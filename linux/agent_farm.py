@@ -1,0 +1,243 @@
+#!/usr/bin/python3
+"""GTK/VTE desktop shell for the existing agent-farm Textual monitor."""
+from __future__ import annotations
+
+import argparse
+import sys
+import os
+import signal
+
+try:
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Vte", "2.91")
+    from gi.repository import Gio, GLib, Gtk, Vte
+except (ImportError, ValueError) as exc:
+    print(
+        "GTK/VTE dependencies are missing. Install python3-gi, gir1.2-gtk-3.0, "
+        "and gir1.2-vte-2.91.",
+        file=sys.stderr,
+    )
+    raise SystemExit(1) from exc
+
+
+CORE_PATH = "/usr/lib/agent-farm/core/agent-farm-core"
+VERSION_PATH = "/usr/lib/agent-farm/VERSION"
+
+
+def _read_version() -> str:
+    try:
+        with open(VERSION_PATH, encoding="utf-8") as version_file:
+            return version_file.read().strip()
+    except OSError:
+        return ""
+
+
+def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
+    app = Gtk.Application.get_default()
+    window = Gtk.ApplicationWindow(application=app, title=f"agent-farm v{version}" if version else "agent-farm")
+    window.set_default_size(1120, 760)
+
+    outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+    window.add(outer)
+    menu = Gtk.MenuBar()
+    for label, action in (
+        ("Restart Monitor", "app.restart"),
+        ("Open Log Folder", "app.open-logs"),
+        ("About", "app.about"),
+        ("Quit", "app.quit"),
+    ):
+        item = Gtk.MenuItem(label=label)
+        item.connect("activate", lambda _item, name=action: app.activate_action(name.removeprefix("app."), None))
+        menu.append(item)
+    outer.pack_start(menu, False, False, 0)
+
+    status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    status = Gtk.Label(label="Starting monitor…", xalign=0)
+    status_row.pack_start(status, True, True, 8)
+    restart = Gtk.Button(label="Restart Monitor")
+    status_row.pack_end(restart, False, False, 8)
+    outer.pack_start(status_row, False, False, 4)
+
+    terminal = Vte.Terminal()
+    terminal.set_scrollback_lines(10000)
+    terminal.set_size(120, 40)
+    outer.pack_start(terminal, True, True, 0)
+    window._agent_farm_terminal = terminal
+    window._agent_farm_status = status
+    window._agent_farm_core = core_path
+    window._agent_farm_version = version
+    window._agent_farm_smoke = False
+    window._agent_farm_closing = False
+    window._agent_farm_restart_pending = False
+    window._agent_farm_pid = None
+    window._agent_farm_exit_code = 0
+
+    def spawn() -> None:
+        if not os.path.isabs(core_path) or not os.path.isfile(core_path) or not os.access(core_path, os.X_OK):
+            message = f"Core executable is missing or not executable: {core_path}"
+            status.set_text(message)
+            if window._agent_farm_smoke:
+                print(message, file=sys.stderr, flush=True)
+                window._agent_farm_exit_code = 1
+                app.quit()
+            return
+        env = [f"{key}={value}" for key, value in os.environ.items()]
+        env = [entry for entry in env if not entry.startswith("AGENT_FARM_VERSION=")]
+        if version:
+            env.append(f"AGENT_FARM_VERSION={version}")
+        status.set_text("Starting monitor…")
+        try:
+            _success, pid = terminal.spawn_sync(
+                Vte.PtyFlags.DEFAULT,
+                os.path.expanduser("~"),
+                [core_path],
+                env,
+                GLib.SpawnFlags.DEFAULT,
+                None,
+                None,
+                Gio.Cancellable(),
+            )
+        except GLib.Error as error:
+            message = f"Could not start monitor: {error}"
+            status.set_text(message)
+            if window._agent_farm_smoke:
+                print(message, file=sys.stderr, flush=True)
+                window._agent_farm_exit_code = 1
+                app.quit()
+            return
+        window._agent_farm_pid = pid
+        status.set_text("Monitor running")
+
+    def child_exited(_terminal, status_code) -> None:
+        window._agent_farm_pid = None
+        try:
+            exit_code = os.waitstatus_to_exitcode(status_code)
+        except ValueError:
+            exit_code = 1
+        if window._agent_farm_closing:
+            app.quit()
+            return
+        if window._agent_farm_restart_pending:
+            window._agent_farm_restart_pending = False
+            spawn()
+            return
+        if exit_code == 0:
+            app.quit()
+            return
+        status.set_text(f"Monitor exited (status {exit_code}). Use Restart Monitor to start it again.")
+        if window._agent_farm_smoke:
+            window._agent_farm_exit_code = exit_code
+            app.quit()
+
+    def stop_child(restart=False) -> bool:
+        pid = window._agent_farm_pid
+        if pid is None:
+            return True
+        window._agent_farm_restart_pending = restart
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        return True
+
+    restart.connect("clicked", lambda *_: stop_child(restart=True) if window._agent_farm_pid else spawn())
+    terminal.connect("child-exited", child_exited)
+
+    def on_delete(_window, _event):
+        if window._agent_farm_pid is not None:
+            window._agent_farm_closing = True
+            stop_child()
+            return True
+        return False
+    window.connect("delete-event", on_delete)
+    window._agent_farm_spawn = spawn
+    window._agent_farm_stop = stop_child
+    return window
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Agent Farm desktop monitor")
+    parser.add_argument("--smoke-test", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--core", help=argparse.SUPPRESS)
+    args, _unknown = parser.parse_known_args(argv)
+    if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        print("no graphical display is available", file=sys.stderr)
+        return 1
+    core_path = args.core if args.smoke_test and args.core else CORE_PATH
+    core_path = os.path.abspath(core_path)
+    if not os.path.isfile(core_path):
+        print(f"core executable does not exist: {core_path}", file=sys.stderr)
+        return 1
+    version = _read_version()
+    app = Gtk.Application(application_id="com.ledgerlink.AgentFarm", flags=Gio.ApplicationFlags.NON_UNIQUE)
+    window_ref = {}
+
+    def add_action(name, callback):
+        action = Gio.SimpleAction.new(name, None)
+        action.connect("activate", callback)
+        app.add_action(action)
+
+    def activate(_app):
+        window = window_ref.get("window")
+        if window is None:
+            window = create_window(core_path, version)
+            window._agent_farm_smoke = args.smoke_test
+            window_ref["window"] = window
+        window.show_all()
+        if window._agent_farm_pid is None:
+            window._agent_farm_spawn()
+        if window._agent_farm_pid is None:
+            return
+        window._agent_farm_terminal.grab_focus()
+        if window._agent_farm_smoke:
+            focused = window.get_focus()
+            focused_name = type(focused).__name__ if focused is not None else "none"
+            print(f"GTK/VTE host ready; focused={focused_name}", flush=True)
+
+    def restart(_action, _param):
+        window = window_ref.get("window")
+        if window:
+            if window._agent_farm_pid is not None:
+                window._agent_farm_stop(restart=True)
+            else:
+                window._agent_farm_spawn()
+                window._agent_farm_terminal.grab_focus()
+
+    def open_logs(_action, _param):
+        from pathlib import Path
+        state = os.environ.get("XDG_STATE_HOME", "")
+        base = Path(state) if state and os.path.isabs(state) else Path.home() / ".local" / "state"
+        Gio.AppInfo.launch_default_for_uri((base / "agent-farm").as_uri(), None)
+
+    def about(_action, _param):
+        dialog = Gtk.AboutDialog(transient_for=window_ref.get("window"), modal=True)
+        dialog.set_program_name("Agent Farm")
+        dialog.set_version(version)
+        dialog.set_comments("Monitor Claude Code sessions")
+        dialog.set_logo_icon_name("agent-farm")
+        dialog.run()
+        dialog.destroy()
+
+    def quit_app(_action, _param):
+        window = window_ref.get("window")
+        if window:
+            window.close()
+        else:
+            app.quit()
+
+    add_action("restart", restart)
+    add_action("open-logs", open_logs)
+    add_action("about", about)
+    add_action("quit", quit_app)
+    app.connect("activate", activate)
+    result = app.run([])
+    window = window_ref.get("window")
+    if args.smoke_test and window is not None:
+        return window._agent_farm_exit_code
+    return result
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -487,7 +487,8 @@ def _fleet_group(i: Instance) -> str:
 
 
 def fleet_line(instances: list[Instance], show_text: bool,
-               error_count: int, it2_ok: bool, heart: tuple[str, str] | None = None) -> Text:
+               error_count: int, it2_ok: bool, heart: tuple[str, str] | None = None,
+               focus_label: str = "iTerm2") -> Text:
     """The one-line summary above the tree: a square per head session grouped and colored
     by state (waiting → busy → idle → inactive), the fleet-wide subagent tally in the same
     triangles-and-asterisks system as the rows, then red notes only when it2 is missing or
@@ -520,7 +521,10 @@ def fleet_line(instances: list[Instance], show_text: bool,
                  + (f"{shell} waiting on a shell · " if shell else "") + f"{running} agents running")
     if not it2_ok:
         t.append("  ")
-        t.append("it2 missing — open (o) unavailable", style=RED)
+        if focus_label == "iTerm2":
+            t.append("it2 missing — open (o) unavailable", style=RED)
+        else:
+            t.append(f"{focus_label} unavailable", style=RED)
     if error_count:                      # recent problems only; the tooltip has the total
         t.append("  ")
         t.append(f"⚠ {error_count} (see the log)", style=RED)
@@ -528,7 +532,8 @@ def fleet_line(instances: list[Instance], show_text: bool,
 
 
 def fleet_tooltip(instances: list[Instance], ordering: Ordering, error_count: int, it2_ok: bool,
-                  heart_words: str = "", grange_words: str = "") -> str:
+                  heart_words: str = "", grange_words: str = "",
+                  focus_words: str = "") -> str:
     """Everything the fleet line encodes, plus the active ordering, as words (on hover)."""
     live = [i for i in instances if i.alive]
     counts = {st: sum(1 for i in live if i.status == st) for st in ("waiting", "busy", "shell", "idle")}
@@ -555,10 +560,13 @@ def fleet_tooltip(instances: list[Instance], ordering: Ordering, error_count: in
     lines.append(f"ordering: {ordering.name} — {ordering.description}")
     if heart_words:
         lines.append(heart_words)
+    if focus_words:
+        lines.append(focus_words)
     if grange_words:
         lines.append(f"agent-grange: {grange_words}")
     if not it2_ok:
-        lines.append("iTerm2's it2 CLI was not found, so the o key cannot open tabs")
+        if not focus_words:
+            lines.append("iTerm2's it2 CLI was not found, so the o key cannot open tabs")
     if error_count:
         lines.append(f"{error_count} warning{'s' if error_count != 1 else ''} in the last {ERROR_WINDOW_S // 60} minutes "
                      f"({errors.count} since launch) — details in the log (Monitor ▸ Open Log Folder)")
@@ -2541,11 +2549,26 @@ class AgentFarm(App):
 
         recent = errors.recent(ERROR_WINDOW_S)
         it = self.collector.iterm
-        heart = iterm_heart(it.state, time.monotonic() - it.beat_at) if it.state != "unavailable" else None
-        words = iterm_heart_words(it.state, it.connected_at, len(it.by_tty), time.time())
-        self._set_status(fleet_line(instances, self.settings.show_status_text, recent, it.available, heart),
-                         fleet_tooltip(instances, self.ordering, recent, it.available, words,
-                                       self.grange_words() if self.settings.grange_report else ""))
+        focus_ok, focus_reason = self.collector.focus_status()
+        linux = sys.platform == "linux"
+        heart = (iterm_heart(it.state, time.monotonic() - it.beat_at)
+                 if not linux and it.state != "unavailable" else None)
+        words = "" if linux else iterm_heart_words(
+            it.state, it.connected_at, len(it.by_tty), time.time()
+        )
+        focus_label = "terminal focus" if linux else "iTerm2"
+        focus_words = (
+            f"terminal focus {'available on X11' if focus_ok else 'unavailable: ' + focus_reason}"
+            if linux else ""
+        )
+        self._set_status(
+            fleet_line(instances, self.settings.show_status_text, recent, focus_ok, heart, focus_label),
+            fleet_tooltip(
+                instances, self.ordering, recent, focus_ok, words,
+                self.grange_words() if self.settings.grange_report else "",
+                focus_words,
+            ),
+        )
         self._set_window_title(window_title(instances))
         self._limits_on_snapshot(instances)
         self._refresh_detail()
@@ -2680,7 +2703,12 @@ class AgentFarm(App):
         if not isinstance(inst, Instance):
             return
         label = f"{inst.name or inst.pid} (pid {inst.pid}, {'Claude app' if inst.is_app else 'tty ' + (inst.tty or '?')})"
-        log.info("focus requested for %s -> iTerm session %r title %r", label, inst.iterm_session, inst.iterm_title)
+        if sys.platform == "linux":
+            log.info("focus requested for %s -> terminal tty %r session name %r",
+                     label, inst.tty, inst.name)
+        else:
+            log.info("focus requested for %s -> iTerm session %r title %r",
+                     label, inst.iterm_session, inst.iterm_title)
         self._focus_in_background(inst, label)
 
     @work(thread=True, group="focus")
@@ -2688,9 +2716,11 @@ class AgentFarm(App):
         """it2 and open can wait seconds on iTerm2; never on the thread that draws."""
         ok, why = self.collector.focus_instance(inst, label)
         if ok:
+            log.info("focus succeeded for %s", label)
             msg = "brought the Claude app forward" if inst.is_app else f"focused {inst.iterm_title or inst.name}"
             self._on_ui(self.notify, msg, timeout=2)
         else:
+            log.info("focus failed for %s: %s", label, why)
             self._on_ui(self.notify, f"focus failed: {why[:60]} — see the log",
                         severity="warning", timeout=4)
 

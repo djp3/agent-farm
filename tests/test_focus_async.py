@@ -7,9 +7,12 @@ import main
 from collector import Instance
 
 
-def test_focus_runs_off_the_ui_thread_and_notifies():
+def test_focus_runs_off_the_ui_thread_and_notifies(monkeypatch):
     calls = []
     toasts = []
+    logs = []
+    monkeypatch.setattr(main.log, "info", lambda message, *args: logs.append(message % args))
+    monkeypatch.setattr(main.sys, "platform", "linux")
 
     def fake_focus(inst, label=""):
         calls.append((inst.pid, threading.current_thread() is threading.main_thread()))
@@ -17,7 +20,7 @@ def test_focus_runs_off_the_ui_thread_and_notifies():
 
     async def go():
         app = main.AgentFarm()
-        inst = Instance(pid=77, session_id="s77", name="orchard", alive=True, status="idle")
+        inst = Instance(pid=77, session_id="s77", name="orchard", tty="/dev/pts/7", alive=True, status="idle")
         inst.iterm_session, inst.iterm_title = "ABC", "orchard tab"
         app.collector.snapshot = lambda: [inst]
         app.collector.focus_instance = fake_focus
@@ -34,6 +37,10 @@ def test_focus_runs_off_the_ui_thread_and_notifies():
     asyncio.run(go())
     assert calls == [(77, False)]                        # called once, not on the main thread
     assert toasts == ["focused orchard tab"]
+    assert any("focus requested for orchard" in message
+               and "terminal tty '/dev/pts/7'" in message
+               and "session name 'orchard'" in message for message in logs)
+    assert any("focus succeeded for orchard" in message for message in logs)
 
 
 def test_o_opens_a_session_and_f_no_longer_does():

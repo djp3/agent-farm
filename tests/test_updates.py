@@ -2,7 +2,10 @@
 What a release does with them, and what it refuses, is tests/test_release.py's to show: it
 runs scripts/release.sh."""
 import plistlib
+import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -152,6 +155,7 @@ def _rpaths_of(exe) -> list:
             for i, line in enumerate(lines) if line.strip() == "cmd LC_RPATH"]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="otool and Mach-O rpaths are macOS-only")
 def test_an_rpath_with_a_space_in_it_is_taken_out_whole(tmp_path):
     """otool prints "path /tmp/My Checkout/... (offset 12)": awk's $2 was "/tmp/My", which
     install_name_tool could not find, and the build stopped."""
@@ -163,6 +167,7 @@ def test_an_rpath_with_a_space_in_it_is_taken_out_whole(tmp_path):
     assert _rpaths_of(exe) == ["@executable_path/../Frameworks"]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="otool and Mach-O rpaths are macOS-only")
 def test_without_the_rpath_it_needs_the_build_stops_and_says_where_it_looked(tmp_path):
     exe = _executable(tmp_path, "@loader_path", str(tmp_path / "My Checkout"))
     done = _keep_one_rpath(exe)

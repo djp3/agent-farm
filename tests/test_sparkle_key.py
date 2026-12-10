@@ -4,9 +4,13 @@ own, so no keychain is asked anything."""
 import base64
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+if sys.platform != "darwin":
+    pytest.skip("Sparkle key tests require Apple's PlistBuddy and Swift", allow_module_level=True)
 
 from sparkle_standins import ANOTHER_KEY, GENERATE_KEYS, SEED, SEEDS_KEY, THE_APPS_KEY, shim, trusting
 

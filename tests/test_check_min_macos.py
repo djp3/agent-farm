@@ -14,6 +14,9 @@ from pathlib import Path
 
 import pytest
 
+if sys.platform != "darwin":
+    pytest.skip("macOS binary-format tests require macOS", allow_module_level=True)
+
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("check_min_macos", ROOT / "scripts" / "check_min_macos.py")
 check_min_macos = importlib.util.module_from_spec(_spec)
