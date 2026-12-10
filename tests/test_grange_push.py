@@ -64,7 +64,10 @@ def test_a_session_without_a_name_is_not_sent_even_when_a_pattern_matches_nothin
 
 
 def test_past_200_matches_the_rest_are_left_out_and_counted():
-    agents, matched = grange.report([session(f"proj-{i}") for i in range(230)], ON, "octo-cat")
+    # This contract is about the 200-entry cap, not report()'s default per-snapshot time budget.
+    agents, matched = grange.report(
+        [session(f"proj-{i}") for i in range(230)], ON, "octo-cat", budget=1.0,
+    )
     assert len(agents) == grange.AGENTS_MAX and matched == 230
     assert agents[0]["name"] == "proj-0" and agents[-1]["name"] == "proj-199"
 

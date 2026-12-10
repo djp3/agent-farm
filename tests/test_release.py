@@ -106,6 +106,8 @@ class Release:
 
 @pytest.fixture
 def release(tmp_path):
+    if sys.platform != "darwin":
+        pytest.skip("macOS release integration tests require macOS")
     return Release(tmp_path)
 
 
@@ -275,3 +277,26 @@ def test_when_the_tools_cannot_be_had_nothing_is_built(release):
     done = release.run(TOOLS_REFUSED_AT="1")
     assert done.returncode != 0 and "refusing to use it" in done.stderr
     assert not release.called("build_app") and release.nothing_left_this_mac()
+
+
+def test_linux_ci_and_release_workflows_build_the_versioned_deb():
+    ci = (ROOT / ".github" / "workflows" / "linux-ci.yml").read_text()
+    release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    assert "runs-on: ubuntu-24.04" in ci
+    assert "pull_request:" in ci and "push:" in ci
+    assert "gir1.2-vte-2.91" in ci and "xvfb" in ci
+    assert "scripts/build_deb.sh" in ci
+    assert "runs-on: ubuntu-24.04" in release
+    assert "needs: release" in release
+    assert "scripts/build_deb.sh" in release
+    assert 'gh release upload "$TAG"' in release
+    assert "agent-farm_$(tr -d '[:space:]' < VERSION)_amd64.deb" in release
+
+
+def test_local_release_can_dispatch_the_linux_attachment_job():
+    release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    docs = (ROOT / "DEVELOPMENT.md").read_text()
+    assert "linux_only:" in release
+    assert "if: ${{ !inputs.linux_only }}" in release
+    assert "needs.release.result == 'success' || inputs.linux_only" in release
+    assert 'gh workflow run release.yml --ref "v$(tr -d \'[:space:]\' < VERSION)" -f linux_only=true' in docs

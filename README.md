@@ -3,9 +3,9 @@
 **Run a dozen Claude Code agents without dealing with a dozen tabs.**
 
 Keeping your agents working can be tricky: One agent has been waiting twenty minutes for a one-word answer. Another finished an hour
-ago. Something used a third of your week's limit and you can't say what. Enter agent-farm.  It is a deterministic (no LLMs) Mac app that
+ago. Something used a third of your week's limit and you can't say what. Enter agent-farm. It is a deterministic (no LLMs) desktop app that
 puts your whole fleet in one window, with whatever needs you at the top, so your agents keep
-moving and you step in when needed.  Engineered for Claude Code and iTerm2.
+moving and you step in when needed. Engineered for Claude Code.
 
 **[Download for Mac](https://github.com/djp3/agent-farm/releases/latest)** · macOS 27+ on
 Apple silicon · free and open source
@@ -59,6 +59,23 @@ updates it comes in, is signed, and the app takes nothing that isn't.
 
 You need macOS 27 (Golden Gate) or later on Apple silicon, and Claude Code. To reach iTerm2
 tabs, turn on iTerm2's Python API (iTerm2 ▸ Settings ▸ General ▸ Magic ▸ Enable Python API).
+
+### Linux
+
+The Linux desktop app targets **Ubuntu 24.04 x86_64** and **Linux Mint 22.3 x86_64**.
+Download `agent-farm_<VERSION>_amd64.deb` from the
+[latest release](https://github.com/djp3/agent-farm/releases/latest), then install it:
+
+    sudo apt install ./agent-farm_<VERSION>_amd64.deb
+
+Launch agent-farm from the application menu. Its configuration is stored in
+`$XDG_CONFIG_HOME/agent-farm` (default `~/.config/agent-farm`) and its logs/state in
+`$XDG_STATE_HOME/agent-farm` (default `~/.local/state/agent-farm`). Removing or reinstalling
+the package does not remove these user files.
+
+External-terminal focus is **best-effort on X11** and depends on the terminal and window
+manager exposing a usable process-to-window mapping. The first release does not support
+external-window focus on **Wayland**; monitoring continues to work.
 
 **On macOS 26 (Tahoe) or earlier?** The app is built for macOS 27, so it can't run on an
 earlier macOS: macOS refuses to open it and says it needs macOS 27.0 or later. In a copy you

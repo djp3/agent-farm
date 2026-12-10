@@ -174,6 +174,18 @@ def test_the_attention_ordering_puts_a_shell_between_busy_and_idle():
     assert [i.pid for i in get_ordering("attention").sort(rows)] == [3, 2, 1]
 
 
+def test_linux_focus_status_does_not_show_iterm_copy(monkeypatch):
+    monkeypatch.setattr(main.sys, "platform", "linux")
+    line = main.fleet_line([], False, 0, False, focus_label="terminal focus")
+    tip = main.fleet_tooltip(
+        [], get_ordering(main.DEFAULT_ORDERING), 0, False,
+        focus_words="terminal focus unavailable on Wayland",
+    )
+    assert "iTerm2" not in line.plain and "it2 missing" not in line.plain
+    assert "terminal focus unavailable" in line.plain
+    assert "terminal focus unavailable on Wayland" in tip
+
+
 
 def test_shells_get_rows_under_the_agent_that_started_them():
     """In the app: the head's own shell, then its subagents (the worker with its shell), then

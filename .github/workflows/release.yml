@@ -13,12 +13,19 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      linux_only:
+        description: Build and attach Linux package to an already-published release
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   release:
+    if: ${{ !inputs.linux_only }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
@@ -90,3 +97,34 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/sparkle_ed25519" "$RUNNER_TEMP/cert.p12"
           security delete-keychain "$RUNNER_TEMP/build.keychain-db" 2>/dev/null || true
+
+  linux-package:
+    needs: release
+    if: ${{ always() && (needs.release.result == 'success' || inputs.linux_only) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install Linux desktop and package dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            dpkg-dev gir1.2-gtk-3.0 gir1.2-vte-2.91 libgtk-3-0 libvte-2.91-0 \
+            x11-utils \
+            python3-gi wmctrl
+      - name: Install hash-locked Python dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes -r requirements.lock
+      - name: Build and upload Linux package
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          scripts/build_deb.sh
+          VERSION=$(tr -d '[:space:]' < VERSION)
+          TAG="v$VERSION"
+          gh release upload "$TAG" "dist/agent-farm_$(tr -d '[:space:]' < VERSION)_amd64.deb" --clobber

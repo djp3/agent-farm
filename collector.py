@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -30,6 +31,8 @@ from pathlib import Path
 
 from apppaths import log_dir
 from typing import Optional
+
+import linux_desktop
 
 try:
     import psutil
@@ -140,6 +143,8 @@ def _run_quiet(cmd: list[str], timeout: float = 5) -> str:
 
 def find_git() -> str:
     """Homebrew's git, else Apple's when the developer tools are installed, else ''."""
+    if sys.platform == "linux":
+        return linux_desktop.find_git()
     for brew in BREW_CANDIDATES:
         if os.path.exists(brew):
             prefix = _run_quiet([brew, "--prefix"])
@@ -1026,7 +1031,8 @@ class Collector:
 
     def start(self) -> None:
         """Begin background work the app needs: the iTerm2 tab map, over its connection."""
-        self.iterm.start_background()
+        if sys.platform != "linux":
+            self.iterm.start_background()
 
     # ---- helpers ----------------------------------------------------------
     @staticmethod
@@ -1073,7 +1079,7 @@ class Collector:
         m: dict[int, str] = {}
         for line in out.splitlines():
             parts = line.split()
-            if len(parts) >= 2 and parts[0].isdigit() and parts[1] not in ("??", "-"):
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1] not in ("?", "??", "-"):
                 m[int(parts[0])] = "/dev/" + parts[1]
         return m
 
@@ -1221,9 +1227,23 @@ class Collector:
 
     def focus_instance(self, inst: Instance, label: str = "") -> tuple[bool, str]:
         """Bring whatever hosts this session to the front: its iTerm2 tab, or the Claude app."""
+        if sys.platform == "linux":
+            if inst.is_app:
+                return False, "Claude Desktop focus is unavailable on Linux"
+            return linux_desktop.focus_session(
+                inst.pid, inst.tty, label, inst.started_at, inst.name or "",
+            )
         if inst.is_app:
             return self.iterm.focus_app(label)
         return self.iterm.focus(inst.iterm_session, label)
+
+    def focus_status(self) -> tuple[bool, str]:
+        """Platform-neutral focus support status for the fleet summary."""
+        if sys.platform == "linux":
+            return linux_desktop.focus_available()
+        if not self.iterm.available:
+            return False, "iTerm2's it2 CLI was not found, so the o key cannot open tabs"
+        return True, ""
 
     @staticmethod
     def _process_table() -> list:
@@ -1318,9 +1338,10 @@ class Collector:
     def _fill_instance(self, inst: Instance, ttys: dict[int, str], shells: list[Shell], now: float) -> None:
         if inst.alive:
             inst.tty = ttys.get(inst.pid, "")
-            it = self.iterm.lookup(inst.tty)
-            inst.iterm_session = it.get("id", "")
-            inst.iterm_title = clean_text(it.get("title") or it.get("name"))
+            if sys.platform != "linux":
+                it = self.iterm.lookup(inst.tty)
+                inst.iterm_session = it.get("id", "")
+                inst.iterm_title = clean_text(it.get("title") or it.get("name"))
         tpath = self._find_transcript(inst.session_id, inst.cwd) if inst.session_id else None
         if tpath:
             inst.transcript = tail_for(tpath)

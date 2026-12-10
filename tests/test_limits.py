@@ -470,6 +470,7 @@ def test_the_secure_storage_dir_decides_the_keychain_item_when_set(monkeypatch):
 
 
 def test_the_keychain_item_is_asked_for_under_the_account_claude_code_files_it_under(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
     for user, account in (("someone", "someone"), ("some.one_2-x", "some.one_2-x"),
                           ("some one", "claude-code-user"), ("jos\u00e9", "claude-code-user"),
                           ("someone\n", "claude-code-user")):
@@ -496,6 +497,7 @@ def test_the_keychain_item_is_asked_for_under_the_account_claude_code_files_it_u
 
 
 def test_with_a_custom_config_dir_the_sign_in_never_comes_from_the_default_item(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(limits, "CREDENTIALS_FILE", tmp_path / "absent.json")
     monkeypatch.setattr(limits, "GLOBAL_CONFIG", tmp_path / "absent.json")
     asked = []
@@ -519,6 +521,7 @@ def test_with_a_custom_config_dir_the_sign_in_never_comes_from_the_default_item(
 
 
 def test_the_keychain_comes_first_and_the_file_is_the_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
     f = tmp_path / ".credentials.json"
     f.write_text(CREDS.replace(TOKEN, "sk-ant-oat01-FILE-TOKEN-VALUE"))
     monkeypatch.setattr(limits, "CREDENTIALS_FILE", f)
@@ -532,6 +535,21 @@ def test_the_keychain_comes_first_and_the_file_is_the_fallback(tmp_path, monkeyp
     assert limits.load_token() == (None, "Keychain access declined")             # the last stub: 51
     monkeypatch.setattr(limits.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 44, "", ""))
     assert limits.load_token() == (None, "no Claude Code sign-in in the Keychain")
+
+
+def test_linux_uses_claude_credentials_file_without_trying_keychain(tmp_path, monkeypatch):
+    credentials = tmp_path / ".credentials.json"
+    credentials.write_text(CREDS)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(limits, "CREDENTIALS_FILE", credentials)
+    monkeypatch.setattr(limits, "GLOBAL_CONFIG", tmp_path / "absent.json")
+    monkeypatch.setattr(
+        limits.subprocess, "run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("Linux must not access Keychain")),
+    )
+    token, reason = limits.load_token()
+    assert token.value == TOKEN
+    assert reason == ""
 
 
 def test_refresh_keeps_last_windows_and_reports_the_reason(monkeypatch, caplog):
