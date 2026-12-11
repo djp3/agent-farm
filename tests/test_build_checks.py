@@ -141,6 +141,34 @@ def test_the_lock_pins_each_library_where_the_requirements_do():
                 f"{path} pins {name}=={version}, requirements.lock has {lock.get(norm(name))}: regenerate the lock"
 
 
+def test_a_python_other_than_the_builds_stops_it_before_any_library_is_looked_at(monkeypatch, capsys):
+    """Both platforms build the core with BUILD_PYTHON. Ubuntu 24.04's python3 is 3.12, so a
+    .venv made from it would otherwise build a Linux core unlike the Mac's."""
+    monkeypatch.setattr(check_requirements, "BUILD_PYTHON", (3, 99))
+    looked = []
+    monkeypatch.setattr(check_requirements, "problems", lambda path: looked.append(path) or [])
+    assert check_requirements.main(["requirements.txt", "requirements-build.txt"]) == 1
+    said = capsys.readouterr().err
+    running = "{}.{}".format(*sys.version_info[:2])
+    assert f"the core is built with Python 3.99, and the Python it would use" in said
+    assert f"is {running}. Make the venv again with Python 3.99:" in said
+    assert "python3.99 -m venv --clear " in said
+    assert "/bin/pip install -r requirements.txt -r requirements-build.txt" in said
+    assert looked == []
+
+
+def test_every_workflow_sets_up_the_python_the_build_checks_for():
+    """The Mac release, the Linux package and Linux CI all build with the one Python."""
+    import re
+    want = ".".join(map(str, check_requirements.BUILD_PYTHON))
+    found = {(path.name, version) for path in (ROOT / ".github" / "workflows").glob("*.yml")
+             for version in re.findall(r'python-version:\s*"?([0-9.]+)"?', path.read_text())}
+    assert {name for name, _ in found} >= {"release.yml", "linux-ci.yml"}
+    assert {version for _, version in found} == {want}, found
+    assert f"python{want} -m venv" in (ROOT / "scripts" / "build_app.sh").read_text()
+    assert f"python{want} -m venv" in (ROOT / "scripts" / "build_deb.sh").read_text()
+
+
 # --- build_app.sh's own lines for the Python core, run against stand-ins -----------------------
 
 NO_RICH = ('Traceback (most recent call last):\n  File "main.py", line 28, in <module>\n'

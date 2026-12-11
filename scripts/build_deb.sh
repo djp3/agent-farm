@@ -25,7 +25,7 @@ CORE=dist/python/agent-farm-core/agent-farm-core
 for tool in dpkg-deb install cp mktemp; do
     command -v "$tool" >/dev/null || { echo "required package tool not found: $tool" >&2; exit 1; }
 done
-[ -x "$PY" ] || { echo "no Python at $PY; create the project virtualenv and install requirements.lock" >&2; exit 1; }
+[ -x "$PY" ] || { echo "no Python at $PY; make it with: python3.14 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.lock" >&2; exit 1; }
 [ -s requirements.lock ] || { echo "requirements.lock is missing or empty" >&2; exit 1; }
 
 "$PY" scripts/check_requirements.py requirements.txt requirements-build.txt

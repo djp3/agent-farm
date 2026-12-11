@@ -61,10 +61,20 @@ On Ubuntu 24.04 or Linux Mint 22.3, install the host and package dependencies:
 Linux settings use `$XDG_CONFIG_HOME/agent-farm` (default `~/.config/agent-farm`), and logs
 and state use `$XDG_STATE_HOME/agent-farm` (default `~/.local/state/agent-farm`).
 
+The core is built with Python 3.14 on Linux as on the Mac, and the build stops on any other.
+Ubuntu 24.04's own `python3` is 3.12, so install 3.14 from the deadsnakes PPA:
+
+    sudo add-apt-repository ppa:deadsnakes/ppa
+    sudo apt install python3.14 python3.14-venv
+
+The GTK window around the core (`linux/agent_farm.py`) is the exception: it runs under the
+system's `/usr/bin/python3`, because the GTK and VTE bindings (`python3-gi`) are built for it.
+It is the Linux counterpart of the Mac app's Swift code, and the core runs in it unchanged.
+
 Create the project environment and run the test suite (GTK host tests use system Python under
 Xvfb):
 
-    python3 -m venv .venv
+    python3.14 -m venv .venv
     .venv/bin/python -m pip install --require-hashes -r requirements.lock
     .venv/bin/python -m pip install pytest
     .venv/bin/python -m pytest -q

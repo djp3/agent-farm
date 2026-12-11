@@ -17,9 +17,15 @@ and a local label on what is installed (1.2+local) is left out, as a pin without
 A pin of anything else (a pre-, post- or dev release, a local label, an epoch) is refused rather
 than half-understood: pip's full rules live in the packaging library, which this cannot count on.
 
-It needs nothing but Python's standard library. Exit 0 when every pin is installed at its
-version, 1 naming each one that is missing or at another version and the pip line that installs
-them, 2 when a file cannot be read or holds a line that is not an exact pin of a release.
+It looks first at the Python itself: the core is built with one Python, BUILD_PYTHON, on the Mac
+and on Linux alike, and the workflows set up the same one (tests/test_build_checks.py holds them
+to it). Ubuntu 24.04's own python3 is 3.12, so a .venv made from it would otherwise build a core
+that differs from the Mac's.
+
+It needs nothing but Python's standard library. Exit 0 when the Python is BUILD_PYTHON and every
+pin is installed at its version; 1 when the Python is another (with the line that makes the venv
+again) or naming each pin that is missing or at another version and the pip line that installs
+them; 2 when a file cannot be read or holds a line that is not an exact pin of a release.
 """
 from __future__ import annotations
 
@@ -27,6 +33,8 @@ import os
 import re
 import sys
 from importlib import metadata
+
+BUILD_PYTHON = (3, 14)      # major, minor: the Python the core is built with, on every platform
 
 NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
 RELEASE = r"[0-9]+(?:\.[0-9]+)*"
@@ -94,10 +102,25 @@ def _python() -> str:
     return here if not here.startswith("..") else sys.executable
 
 
+def _venv() -> str:
+    """The venv this Python is in, as the person running the build would type it."""
+    if sys.prefix == sys.base_prefix:
+        return ".venv"
+    here = os.path.relpath(sys.prefix)
+    return here if not here.startswith("..") else sys.prefix
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print("usage: " + __doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
+    have, want = tuple(sys.version_info[:2]), ".".join(map(str, BUILD_PYTHON))
+    if have != BUILD_PYTHON:
+        print(f"the build stops here: the core is built with Python {want}, and the Python it would use "
+              f"({_python()}) is {have[0]}.{have[1]}. Make the venv again with Python {want}:", file=sys.stderr)
+        print(f"    python{want} -m venv --clear {_venv()} && {_venv()}/bin/pip install "
+              + " ".join(f"-r {path}" for path in argv), file=sys.stderr)
+        return 1
     try:
         found = {path: problems(path) for path in argv}
     except Unreadable as e:
