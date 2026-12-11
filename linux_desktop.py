@@ -1,4 +1,10 @@
-"""Linux-specific discovery and best-effort X11 terminal focus helpers."""
+"""Linux: X11 terminal windows, Claude Code's credentials file, the XDG folders, git on PATH.
+
+LinuxDesktop and X11Host are Linux's side of desktop.py. A session is brought forward by
+finding the X11 window of the terminal it runs in (wmctrl and xprop) and activating it; that is
+best-effort, and unavailable on Wayland. Claude Code on Linux keeps its sign-in only in its
+credentials file, so there is no store to look in first.
+"""
 from __future__ import annotations
 
 import logging
@@ -8,10 +14,23 @@ import shutil
 import subprocess
 import time
 import unicodedata
+from pathlib import Path
 
 import psutil
 
+from desktop import Desktop, FocusSupport, SessionHost
+
 log = logging.getLogger("agent_farm.linux")
+
+
+def _xdg_dir(variable: str, default: str, app: str) -> Path:
+    """$variable/app, or ~/default/app when the variable is unset or not an absolute path (as
+    the XDG Base Directory spec says to treat a relative one)."""
+    value = os.environ.get(variable, "")
+    path = Path(value) if value else Path()
+    if not path.is_absolute():
+        path = Path.home() / default
+    return path / app
 
 
 def find_git() -> str:
@@ -248,3 +267,47 @@ def focus_session(
         if time.monotonic() >= deadline:
             return False, "the window manager accepted the activation request, but activation was not confirmed"
         time.sleep(0.05)
+
+
+# --------------------------------------------------------------------------- #
+# Linux's side of desktop.py
+# --------------------------------------------------------------------------- #
+class X11Host(SessionHost):
+    """Sessions in terminal windows on X11. Nothing is followed in the background: each window
+    is looked for when the o key asks for it."""
+
+    def target(self, inst) -> str:
+        return f"terminal tty {inst.tty!r} session name {inst.name!r}"
+
+    def focus(self, inst, label: str = "") -> tuple[bool, str]:
+        if inst.is_app:
+            return False, "Claude Desktop focus is unavailable on Linux"
+        return focus_session(inst.pid, inst.tty, label, inst.started_at, inst.name or "")
+
+    def focus_support(self) -> FocusSupport:
+        ok, reason = focus_available()
+        if ok:
+            return FocusSupport(True, words="terminal focus available on X11")
+        return FocusSupport(False, "terminal focus unavailable", f"terminal focus unavailable: {reason}")
+
+
+class LinuxDesktop(Desktop):
+    name = "Linux"
+    this_machine = "this computer"
+    log_folder_hint = "Open Log Folder in the window's menu bar"
+    git_install_hint = "install git with your package manager (sudo apt install git)"
+    git_timeout_detail = "git did not answer in this folder; it is asked again in a few minutes"
+    git_timeout_cause = "it is asked again in a few minutes"
+    curl = "/usr/bin/curl"
+
+    def app_log_dir(self, app: str) -> Path:
+        return _xdg_dir("XDG_STATE_HOME", ".local/state", app)
+
+    def app_data_dir(self, app: str) -> Path:
+        return _xdg_dir("XDG_CONFIG_HOME", ".config", app)
+
+    def find_git(self) -> str:
+        return find_git()
+
+    def session_host(self) -> SessionHost:
+        return X11Host()

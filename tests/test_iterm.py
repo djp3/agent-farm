@@ -7,8 +7,8 @@ import threading
 
 import pytest
 
-import collector
-from collector import ITerm2Map
+import mac_desktop
+from mac_desktop import ITerm2Map
 
 
 class FakeSession:
@@ -48,32 +48,32 @@ class FakeApp:
 def test_the_pass_is_fetched_once_under_agent_farms_name_and_leaves_the_environment(monkeypatch):
     monkeypatch.delenv("ITERM2_COOKIE", raising=False)
     asked, seen = [], {}
-    monkeypatch.setattr(collector.iterm2_auth, "applescript_auth_disabled", lambda: False)
-    monkeypatch.setattr(collector.iterm2_auth, "request_cookie_and_key",
+    monkeypatch.setattr(mac_desktop.iterm2_auth, "applescript_auth_disabled", lambda: False)
+    monkeypatch.setattr(mac_desktop.iterm2_auth, "request_cookie_and_key",
                         lambda launch, name, runner: asked.append((launch, name)) or "COOKIE-SECRET KEY-SECRET")
 
     async def create():
         seen["cookie"] = os.environ.get("ITERM2_COOKIE")
         return "connection"
-    monkeypatch.setattr(collector.iterm2.Connection, "async_create", staticmethod(create))
+    monkeypatch.setattr(mac_desktop.iterm2.Connection, "async_create", staticmethod(create))
     assert asyncio.run(ITerm2Map()._connect()) == "connection"
     assert asked == [(True, "agent-farm")] and seen["cookie"] == "COOKIE-SECRET"
     assert "ITERM2_COOKIE" not in os.environ and "ITERM2_KEY" not in os.environ
 
     async def refused():
         raise ConnectionRefusedError("no")
-    monkeypatch.setattr(collector.iterm2.Connection, "async_create", staticmethod(refused))
+    monkeypatch.setattr(mac_desktop.iterm2.Connection, "async_create", staticmethod(refused))
     with pytest.raises(ConnectionRefusedError):
         asyncio.run(ITerm2Map()._connect())
     assert "ITERM2_COOKIE" not in os.environ                        # gone on failure too
 
 
 def test_the_librarys_exit_on_an_old_version_is_an_error_not_an_exit(monkeypatch):
-    monkeypatch.setattr(collector.iterm2_auth, "applescript_auth_disabled", lambda: True)
+    monkeypatch.setattr(mac_desktop.iterm2_auth, "applescript_auth_disabled", lambda: True)
 
     async def exits():
         raise SystemExit(1)
-    monkeypatch.setattr(collector.iterm2.Connection, "async_create", staticmethod(exits))
+    monkeypatch.setattr(mac_desktop.iterm2.Connection, "async_create", staticmethod(exits))
     with pytest.raises(RuntimeError):
         asyncio.run(ITerm2Map()._connect())
 
@@ -81,7 +81,7 @@ def test_the_librarys_exit_on_an_old_version_is_an_error_not_an_exit(monkeypatch
 def test_while_iterm2_is_not_running_nothing_is_asked_and_the_map_empties(monkeypatch):
     m = ITerm2Map()
     m.by_tty = {"/dev/ttys001": {"id": "old"}}
-    monkeypatch.setattr(collector, "iterm_running", lambda: False)
+    monkeypatch.setattr(mac_desktop, "iterm_running", lambda: False)
 
     async def must_not_connect():
         raise AssertionError("no pass request or connection while iTerm2 is not running")
@@ -92,7 +92,7 @@ def test_while_iterm2_is_not_running_nothing_is_asked_and_the_map_empties(monkey
 
     async def stop(_s):
         raise Stop
-    monkeypatch.setattr(collector.asyncio, "sleep", stop)
+    monkeypatch.setattr(mac_desktop.asyncio, "sleep", stop)
     with pytest.raises(Stop):
         asyncio.run(m._follow_forever())
     assert m.by_tty == {}
@@ -130,13 +130,13 @@ def _follow_with(monkeypatch, app, recheck_s=60.0):
         callbacks.append(callback)
     for name in ("async_subscribe_to_layout_change_notification", "async_subscribe_to_new_session_notification",
                  "async_subscribe_to_terminate_session_notification"):
-        monkeypatch.setattr(collector, name, subscribe)
+        monkeypatch.setattr(mac_desktop, name, subscribe)
 
     async def get_app(_connection):
         return app
-    monkeypatch.setattr(collector.iterm2, "async_get_app", get_app)
-    monkeypatch.setattr(collector, "ITERM_SETTLE_S", 0.01)
-    monkeypatch.setattr(collector, "ITERM_RECHECK_S", recheck_s)
+    monkeypatch.setattr(mac_desktop.iterm2, "async_get_app", get_app)
+    monkeypatch.setattr(mac_desktop, "ITERM_SETTLE_S", 0.01)
+    monkeypatch.setattr(mac_desktop, "ITERM_RECHECK_S", recheck_s)
     return callbacks
 
 
@@ -186,27 +186,27 @@ def test_focus_goes_over_the_connection_after_activating_iterm2(monkeypatch):
 
     def run(cmd, **kwargs):
         calls.append(cmd)
-        return collector.subprocess.CompletedProcess(cmd, 0, "", "")
-    monkeypatch.setattr(collector.subprocess, "run", run)
+        return mac_desktop.subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(mac_desktop.subprocess, "run", run)
     session = FakeSession("S-1", "/dev/ttys001")
     m = ITerm2Map()
     m.available, m.connected, m._app, m._loop = True, True, FakeApp(FakeWindow(FakeTab(session))), _loop_in_thread()
     try:
         assert m.focus("S-1", "label") == (True, "")
-        assert calls == [[collector.OPEN, "-b", collector.ITERM_BUNDLE_ID]]       # no it2
+        assert calls == [[mac_desktop.OPEN, "-b", mac_desktop.ITERM_BUNDLE_ID]]       # no it2
         assert session.activated == (True, True)
         # a session the connection does not know falls back to it2
-        monkeypatch.setattr(collector.os.path, "exists", lambda p: True)
+        monkeypatch.setattr(mac_desktop.os.path, "exists", lambda p: True)
         assert m.focus("S-gone", "label") == (True, "")
-        assert calls[-1] == [collector.IT2, "session", "focus", "S-gone"]
+        assert calls[-1] == [mac_desktop.IT2, "session", "focus", "S-gone"]
     finally:
         m._loop.call_soon_threadsafe(m._loop.stop)
 
 
 def test_focus_without_a_connection_or_it2_says_so(monkeypatch):
-    monkeypatch.setattr(collector.subprocess, "run",
-                        lambda cmd, **kw: collector.subprocess.CompletedProcess(cmd, 0, "", ""))
-    monkeypatch.setattr(collector.os.path, "exists", lambda p: False)
+    monkeypatch.setattr(mac_desktop.subprocess, "run",
+                        lambda cmd, **kw: mac_desktop.subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(mac_desktop.os.path, "exists", lambda p: False)
     m = ITerm2Map()
     m.available = True
     assert m.focus("S-1", "label") == (False, "iTerm2 is not connected")
@@ -216,10 +216,10 @@ def test_iterm_running_reads_the_process_table(monkeypatch):
     class P:
         def __init__(self, name):
             self.info = {"name": name}
-    monkeypatch.setattr(collector.psutil, "process_iter", lambda attrs: [P("Finder"), P("iTerm2")])
-    assert collector.iterm_running()
-    monkeypatch.setattr(collector.psutil, "process_iter", lambda attrs: [P("Finder"), P("iTermServer-3.7.2")])
-    assert not collector.iterm_running()
+    monkeypatch.setattr(mac_desktop.psutil, "process_iter", lambda attrs: [P("Finder"), P("iTerm2")])
+    assert mac_desktop.iterm_running()
+    monkeypatch.setattr(mac_desktop.psutil, "process_iter", lambda attrs: [P("Finder"), P("iTermServer-3.7.2")])
+    assert not mac_desktop.iterm_running()
 
 
 def test_the_map_records_its_state_and_each_beat(monkeypatch):
@@ -247,19 +247,34 @@ def test_the_map_records_its_state_and_each_beat(monkeypatch):
 
 def test_the_heart_beats_and_says_what_it_shows():
     import main
-    assert main.iterm_heart("connected", 0.2) == (main.HEART, main.HEART_BEAT)
-    assert main.iterm_heart("connected", 30.0) == (main.HEART, main.HEART_CALM)
-    assert main.iterm_heart("not running", 0.0) == (main.HEART_HOLLOW, main.GRAY)
-    assert main.iterm_heart("starting", 0.0) == (main.HEART_HOLLOW, main.GRAY)
-    assert main.iterm_heart("refused", 0.0) == (main.HEART_HOLLOW, main.RED)
-    line = main.fleet_line([], False, 0, True, main.iterm_heart("connected", 0.2))
+    from desktop import Heart
+    look = lambda state, age: main.heart_look(Heart(state, age, ""))
+    assert look("connected", 0.2) == (main.HEART, main.HEART_BEAT)
+    assert look("connected", 30.0) == (main.HEART, main.HEART_CALM)
+    assert look("waiting", 0.0) == (main.HEART_HOLLOW, main.GRAY)
+    assert look("refused", 0.0) == (main.HEART_HOLLOW, main.RED)
+    line = main.fleet_line([], False, 0, "", look("connected", 0.2))
     assert line.plain.startswith("♥ ") and line.spans[0].style == main.HEART_BEAT
-    assert not main.fleet_line([], False, 0, True).plain.startswith("♥")
-    assert "connected for 2m00s, 14 sessions" in main.iterm_heart_words("connected", 100.0, 14, 220.0)
-    assert "Enable Python API" in main.iterm_heart_words("refused", 0, 0, 1.0)
-    assert "not running" in main.iterm_heart_words("not running", 0, 0, 1.0)
-    tip = main.fleet_tooltip([], main.get_ordering(main.DEFAULT_ORDERING), 0, True, "♡ connecting to iTerm2…")
+    assert not main.fleet_line([], False, 0).plain.startswith("♥")
+    assert "connected for 2m00s, 14 sessions" in mac_desktop.heart_words("connected", 100.0, 14, 220.0)
+    assert "Enable Python API" in mac_desktop.heart_words("refused", 0, 0, 1.0)
+    assert "not running" in mac_desktop.heart_words("not running", 0, 0, 1.0)
+    tip = main.fleet_tooltip([], main.get_ordering(main.DEFAULT_ORDERING), 0, heart_words="♡ connecting to iTerm2…")
     assert "♡ connecting to iTerm2…" in tip
+
+
+def test_the_host_turns_the_maps_state_into_the_heart(monkeypatch):
+    """Not running and starting both wait (a gray hollow heart); with no Python API, no heart."""
+    host = mac_desktop.ITermHost()
+    m = host.map
+    for state, shown in (("connected", "connected"), ("refused", "refused"),
+                         ("not running", "waiting"), ("starting", "waiting")):
+        m.state = state
+        assert host.heart().state == shown, state
+        assert host.heart().words == mac_desktop.heart_words(state, m.connected_at, len(m.by_tty), 0) \
+            or state == "connected"
+    m.state = "unavailable"
+    assert host.heart() is None
 
 
 # ---- releasing connections (2026-11-18: 509 leaked connections hung iTerm2) ----------------- #
@@ -303,7 +318,7 @@ def _drive(monkeypatch, m, follow, cycles):
     `follow`. Returns the waits between them, the connections, and how many were open at once
     when each was made."""
     waits, made, open_at_connect = [], [], []
-    monkeypatch.setattr(collector, "iterm_running", lambda: True)
+    monkeypatch.setattr(mac_desktop, "iterm_running", lambda: True)
 
     async def connect():
         open_at_connect.append(sum(not c.released for c in made))
@@ -338,7 +353,7 @@ def test_a_connection_that_fails_is_closed_and_cut(monkeypatch):
 
 
 def test_a_close_that_never_finishes_still_cuts_the_socket(monkeypatch):
-    monkeypatch.setattr(collector, "ITERM_CLOSE_S", 0.05)
+    monkeypatch.setattr(mac_desktop, "ITERM_CLOSE_S", 0.05)
 
     async def scenario():
         connection = ReleasableConnection(close_hangs=True)
@@ -390,7 +405,7 @@ def test_only_a_connection_that_settled_resets_the_wait(monkeypatch):
         if step.startswith("read"):
             await m._read(app)                                         # got as far as reading the map
         if step == "read+steady":
-            monkeypatch.setattr(collector, "ITERM_STEADY_S", 0.0)      # ...and lasted long enough
+            monkeypatch.setattr(mac_desktop, "ITERM_STEADY_S", 0.0)      # ...and lasted long enough
         await _closed_at_once(_connection)
     waits, _, _ = _drive(monkeypatch, m, follow, 6)
     # a read alone doesn't settle it (iTerm2 can drop a connection right after); a read that lasted does
@@ -398,8 +413,8 @@ def test_only_a_connection_that_settled_resets_the_wait(monkeypatch):
 
 
 def test_a_connection_made_after_the_timeout_is_released(monkeypatch):
-    monkeypatch.setattr(collector.iterm2_auth, "applescript_auth_disabled", lambda: True)
-    monkeypatch.setattr(collector, "ITERM_CONNECT_S", 0.05)
+    monkeypatch.setattr(mac_desktop.iterm2_auth, "applescript_auth_disabled", lambda: True)
+    monkeypatch.setattr(mac_desktop, "ITERM_CONNECT_S", 0.05)
     made = []
 
     async def late():
@@ -409,7 +424,7 @@ def test_a_connection_made_after_the_timeout_is_released(monkeypatch):
         except asyncio.CancelledError:
             pass                                                       # the handshake finished anyway
         return made[0]
-    monkeypatch.setattr(collector.iterm2.Connection, "async_create", staticmethod(late))
+    monkeypatch.setattr(mac_desktop.iterm2.Connection, "async_create", staticmethod(late))
 
     async def scenario():
         with pytest.raises(TimeoutError):
@@ -427,35 +442,35 @@ def test_a_new_connection_gets_a_new_app_not_the_old_one_over_a_dead_connection(
     class OldApp:
         async def async_refresh(self):
             raise ConnectionClosedError(None, None)
-    monkeypatch.setattr(collector.iterm2.App, "instance", OldApp())
+    monkeypatch.setattr(mac_desktop.iterm2.App, "instance", OldApp())
     fresh = FakeApp()
 
     async def construct(connection):
         return fresh
-    monkeypatch.setattr(collector.iterm2.App, "async_construct", staticmethod(construct))
+    monkeypatch.setattr(mac_desktop.iterm2.App, "async_construct", staticmethod(construct))
     assert asyncio.run(ITerm2Map._app_for("new connection")) is fresh
 
 
 def test_releasing_forgets_the_subscriptions_and_the_app(monkeypatch):
-    handlers = collector.iterm2_notifications._handlers
+    handlers = mac_desktop.iterm2_notifications._handlers
     mine, theirs, apps = object(), object(), object()
     monkeypatch.setitem(handlers, ("s1", 1), [mine, theirs])
     monkeypatch.setitem(handlers, ("s2", 2), [apps])
 
     class App:
         tokens = [(("s2", 2), apps)]
-    monkeypatch.setattr(collector.iterm2.App, "instance", App)
+    monkeypatch.setattr(mac_desktop.iterm2.App, "instance", App)
     m = ITerm2Map()
     m._tokens = [(("s1", 1), mine), None]                              # a fake subscription returns None
     m._forget(App())
     assert handlers[("s1", 1)] == [theirs] and ("s2", 2) not in handlers
-    assert collector.iterm2.App.instance is None and m._tokens == []
+    assert mac_desktop.iterm2.App.instance is None and m._tokens == []
 
 
 def test_the_one_shot_read_releases_its_connection(monkeypatch):
     app = FakeApp(FakeWindow(FakeTab(FakeSession("A", "/dev/ttys001"))))
     made = []
-    monkeypatch.setattr(collector, "iterm_running", lambda: True)
+    monkeypatch.setattr(mac_desktop, "iterm_running", lambda: True)
 
     async def connect():
         made.append(ReleasableConnection())
@@ -465,7 +480,7 @@ def test_the_one_shot_read_releases_its_connection(monkeypatch):
         return app
     m = ITerm2Map()
     monkeypatch.setattr(m, "_connect", connect)
-    monkeypatch.setattr(collector.iterm2, "async_get_app", get_app)
+    monkeypatch.setattr(mac_desktop.iterm2, "async_get_app", get_app)
     m.refresh_once()
     assert set(m.by_tty) == {"/dev/ttys001"} and made[0].released
 
@@ -486,14 +501,14 @@ def test_many_instant_failures_leave_at_most_one_connection_open_to_iterm2(monke
         monkeypatch.delenv("IT2_SUITE", raising=False)
         monkeypatch.setenv("ITERM2_COOKIE", "test")
         monkeypatch.setenv("ITERM2_KEY", "test")
-        monkeypatch.setattr(collector.iterm2_auth, "applescript_auth_disabled", lambda: True)   # no AppleScript
+        monkeypatch.setattr(mac_desktop.iterm2_auth, "applescript_auth_disabled", lambda: True)   # no AppleScript
 
         def no_tcp(self):
             raise AssertionError("never the real iTerm2's port")
-        monkeypatch.setattr(collector.iterm2.Connection, "_get_tcp_connect_coro", no_tcp)
-        monkeypatch.setattr(collector, "iterm_running", lambda: True)
+        monkeypatch.setattr(mac_desktop.iterm2.Connection, "_get_tcp_connect_coro", no_tcp)
+        monkeypatch.setattr(mac_desktop, "iterm_running", lambda: True)
         _follow_with(monkeypatch, None)
-        monkeypatch.setattr(collector.iterm2, "async_get_app", _closed_at_once)
+        monkeypatch.setattr(mac_desktop.iterm2, "async_get_app", _closed_at_once)
         m, cycles, now_open, most = ITerm2Map(), [], [0], [0]
 
         async def sleep(_seconds):
@@ -524,8 +539,8 @@ def test_many_instant_failures_leave_at_most_one_connection_open_to_iterm2(monke
 
 
 def test_a_lost_connection_is_logged_with_where_it_was_raised_now_and_then(monkeypatch, caplog):
-    monkeypatch.setattr(collector, "_debounce", collector._Debounce())
-    with caplog.at_level("INFO", logger=collector.log.name):
+    monkeypatch.setattr(mac_desktop, "_debounce", mac_desktop.Debounce())
+    with caplog.at_level("INFO", logger=mac_desktop.log.name):
         _drive(monkeypatch, ITerm2Map(), _closed_at_once, 3)
     lost = [r for r in caplog.records if "lost the connection" in r.getMessage()]
     assert len(lost) == 3 and lost[0].exc_info and not lost[1].exc_info and not lost[2].exc_info

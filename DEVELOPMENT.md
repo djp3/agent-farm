@@ -12,19 +12,24 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 | path | what |
 |------|------|
 | `main.py` | the Textual app: tree, detail pane, expiring pane, fleet line, usage panel, settings screen |
-| `collector.py` | the passive data layer: registry, transcripts, subagents, the shells under each session, git, and the iTerm2 tab map over one Python API connection that follows iTerm2's layout announcements (`it2` only as a focus fallback); `python collector.py` prints a one-shot dump |
+| `collector.py` | the passive data layer: registry, transcripts, subagents, the shells under each session, and git; which tab or window holds a session comes from the platform's session host; `python collector.py` prints a one-shot dump |
+| `desktop.py` | the platform interface: `Desktop` (where the packaged app keeps its files, which git, where Claude Code keeps its sign-in, the window's wording) and `SessionHost` (what sessions run in, and bringing one forward); `current()` picks this computer's. See [Platforms](#platforms) |
+| `mac_desktop.py` | the Mac's side: the iTerm2 tab map over one Python API connection that follows iTerm2's layout announcements (`it2` only as a focus fallback), the Claude app, the Keychain, `~/Library`, Homebrew's or Apple's git |
+| `linux_desktop.py` | Linux's side: best-effort X11 window focus (`wmctrl`, `xprop`), the credentials file, the XDG folders, git on `PATH` |
+| `helpers.py` | the few helpers the collector shares with the platform modules |
 | `usage.py` | incremental transcript scanner behind the usage panel: daily tokens and cost, and when each agent was running over the last day, background commands included |
 | `projects.py` | which project a folder belongs to: its git repo (worktrees merged, clones merged by origin), else the folder its session started in |
 | `expiring.py` | the sessions Claude Code's 30-day cleanup deletes next (by file modification time, as Claude Code judges them), and keep: the app's one write, which sets those times to now |
-| `limits.py` | plan limits (the `/usage` windows) from Anthropic's OAuth usage endpoint; macOS reads the Claude Code sign-in from Keychain with its credentials-file fallback, Linux reads the credentials file; opt-in, via system `curl` |
+| `limits.py` | plan limits (the `/usage` windows) from Anthropic's OAuth usage endpoint, with the Claude Code sign-in from the platform's store (the Mac's Keychain; Linux has none) and then the credentials file; opt-in, via system `curl` |
 | `ordering.py` | the orderings; an `Ordering` is a tuple of `Tier`s, each with a `match` predicate and a sort `key`; add one and append it to `ORDERINGS` |
 | `settings.py` | persisted settings; a new setting is a dataclass field with a default |
 | `grange.py` | reporting to agent-grange: which sessions go (the patterns from the settings, `reported(name, patterns)`, and `samples(pattern)`, which draws strings a pattern matches from Python's own parse of it), `report()` for the entries, `Reporter` for when a push is due, `History` for when reporting was on and how the grange answered (the band under agents at work), and `put_farm()`, the `PUT /v1/farm` to the grange on this Mac. The contract is agent-grange's `docs/requirements.md`, sections 4.1 and 5.1 |
-| `apppaths.py` | where logs and settings live: next to the code from a checkout, under `~/Library` on macOS, or under XDG config/state directories on Linux |
+| `apppaths.py` | where logs and settings live: next to the code from a checkout, else where the platform says (`~/Library` on the Mac, the XDG config and state folders on Linux) |
 | `supervisor.py`, `supervisor.sh` | development runner that restarts `main.py` when a `.py` file changes |
 | `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentFarm`, `Info.plist`) |
+| `linux/` | the GTK/VTE host app (`agent_farm.py`, run by the system's `python3`) and its desktop entry |
 | `packaging/` | the PyInstaller spec and the hardened-runtime entitlements for the Python side |
-| `scripts/` | `build_app.sh`, `sign_app.sh`, `release.sh`, `sparkle_tools.sh`, `make_icon.swift` |
+| `scripts/` | `build_app.sh`, `sign_app.sh`, `release.sh`, `sparkle_tools.sh`, `make_icon.swift`; `build_deb.sh` for Linux; `check_requirements.py`, which both builds run first |
 | `.github/workflows/release.yml` | the same release, run on GitHub's macOS runner |
 | `.github/workflows/linux-ci.yml` | Linux tests and Debian package build on Ubuntu 24.04 |
 | `VERSION` | the single source of the version number |
@@ -50,6 +55,40 @@ captured, because Textual draws on stderr; crashes are logged by `main.py` and e
 
 The tests in `tests/` are plain pytest; the ones that drive the UI use Textual's
 `run_test` with a pinned snapshot (see `tests/test_focus_async.py` for the pattern).
+
+## Platforms
+
+The monitor is one Python program on every platform. What differs between them sits behind
+`desktop.py`, and no other module looks at `sys.platform` (a test holds every module to that):
+
+- `Desktop`, the computer: where the packaged app keeps its logs and settings, which git to run
+  and how to get one, where Claude Code keeps its sign-in (`read_sign_in`), the system's curl,
+  and the words the window uses for these ("this Mac", the Keychain, where the log folder opens).
+- `SessionHost`, what the sessions run in, one per collector: which tab or window holds a
+  session (`locate`), bringing it forward (`focus`, the o key), whether that can work here
+  (`focus_support`, the fleet line's red note), and a connection's heart when it is followed
+  over one (iTerm2's).
+
+`mac_desktop.py` and `linux_desktop.py` each implement both, and `current()` names each
+platform; on any other it raises rather than take it for one of these. A platform module imports
+nothing of agent-farm's but `desktop.py` and `helpers.py`: the collector asks for the log folder
+while it is still loading, so one that imported the collector would find it half-made.
+
+Each platform also has its own host app around the same PyInstaller core, its own build script
+and its own CI: `macos/` (Swift), `build_app.sh`, `release.yml`; `linux/` (GTK), `build_deb.sh`,
+`linux-ci.yml` and the release's `linux-package` job. Both builds run `check_requirements.py`
+first, which holds them to one Python (`BUILD_PYTHON`).
+
+Another platform, Windows say, is a sibling of these two: a `windows_desktop.py` with its
+`Desktop` and `SessionHost`, named in `current()`; a host app in `windows/`; a build script; and
+a workflow. A few places in the shared code still assume a Unix-like system, the same on the Mac
+and Linux, and would move behind the interface then:
+
+- `collector.Collector._ttys_for` finds each session's terminal with `/bin/ps` (without it the
+  map is empty, and `SessionHost.locate` gets the session's process to go by instead)
+- `grange._time_limit` bounds a slow pattern with `SIGALRM`
+- `main.AgentFarm.on_mount` quits on `SIGHUP` as well as `SIGTERM`
+- `grange` reads gh's login from `~/.config/gh` (`GH_CONFIG_DIR` overrides it)
 
 ## Linux development
 
