@@ -171,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"core executable does not exist: {core_path}", file=sys.stderr)
         return 1
     version = _read_version()
-    app = Gtk.Application(application_id="com.ledgerlink.AgentFarm", flags=Gio.ApplicationFlags.NON_UNIQUE)
+    app = Gtk.Application(application_id="net.djp3.agent-farm", flags=Gio.ApplicationFlags.NON_UNIQUE)
     window_ref = {}
 
     def add_action(name, callback):
