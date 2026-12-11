@@ -12,6 +12,7 @@ Python, so day-to-day development never touches Swift or the bundle.
 |------|------|
 | `main.py` | the Textual app: tree, detail pane, expiring pane, fleet line, usage panel, settings screen |
 | `collector.py` | the passive data layer: registry, transcripts, subagents, the shells under each session, git, and the iTerm2 tab map over one Python API connection that follows iTerm2's layout announcements (`it2` only as a focus fallback); `python collector.py` prints a one-shot dump |
+| `codex_sessions.py`, `codex_status_hook.py` | metadata-only Codex lifecycle hook recorder and the app-server client that resolves exact observed session IDs to titles and working folders; never requests turns or transcript items |
 | `usage.py` | incremental transcript scanner behind the usage panel: daily tokens and cost, and when each agent was running over the last day, background commands included |
 | `projects.py` | which project a folder belongs to: its git repo (worktrees merged, clones merged by origin), else the folder its session started in |
 | `expiring.py` | the sessions Claude Code's 30-day cleanup deletes next (by file modification time, as Claude Code judges them), and keep: the app's one write, which sets those times to now |
@@ -40,6 +41,14 @@ From a checkout the settings file is `settings.json` next to the code (or
 `AGENT_FARM_ORDER` and `AGENT_FARM_USAGE=1` do what the flags do. The pre-rename names
 (`CLAUDE_MONITOR_*`, `monitor_settings.json`) are still read for one release; an old
 settings file is renamed in place on first load.
+
+Codex sessions are opt-in. See the public [Codex session sharing guide](docs/codex-session-sharing.md)
+for installation, hook trust, event states, privacy, verification, and removal. From a checkout,
+`.venv/bin/python main.py --install-codex-hooks` merges marked metadata-only handlers into the
+user `hooks.json`; `--print-codex-hooks` generates the installation-specific configuration and
+`--remove-codex-hooks` removes only agent-farm's handlers. The hook stores session ID, turn ID,
+event, receipt time, and `SessionStart` source; app-server requests only `thread/read` metadata
+for observed IDs.
 
 The supervisor ignores `.venv`, `build`, `dist`, `.build` and `.sparkle-tools`, so building
 the app does not restart the monitor you are looking at. It restarts the child only; edits

@@ -1,5 +1,5 @@
 """
-Passive collector for Claude Code instances on this machine.
+Passive collector for Claude Code and Codex Desktop sessions on this machine.
 
 Everything here is read-only. Claude Code already writes:
   ~/.claude/sessions/<pid>.json                      live registry (status busy|idle)
@@ -10,7 +10,10 @@ iTerm2's Python API says which tab owns each tty, over one connection kept open 
 and the process table shows the shells Claude Code is running commands in, as children of the
 session's process.
 
-No hooks are installed and nothing is sent to the instances.
+Claude collection reads its existing registries and transcripts. Codex collection reads
+metadata-only lifecycle events from its optional hooks and asks the documented app-server only
+for titles and working folders by exact observed session id. It never requests Codex conversation
+items or transcript data. Neither integration sends input to an agent.
 """
 from __future__ import annotations
 
@@ -590,13 +593,13 @@ class Agent:
 
 @dataclass
 class Instance:
-    """A head Claude Code process: one per terminal tab or desktop-app conversation."""
+    """A head agent session: one per terminal tab or desktop-app conversation."""
     pid: int
     session_id: str = ""
     name: str = ""
     cwd: str = ""
     kind: str = ""
-    entrypoint: str = ""             # "cli" for a terminal, "claude-desktop" for the Claude app
+    entrypoint: str = ""             # cli, claude-desktop, or codex-desktop
     started_at: Optional[float] = None
     status: str = "unknown"          # busy | idle | shell | waiting | dead | unknown
     status_detail: str = ""
@@ -618,6 +621,11 @@ class Instance:
     def is_app(self) -> bool:
         """Running inside the Claude desktop app rather than a terminal."""
         return self.entrypoint == "claude-desktop"
+
+    @property
+    def is_codex(self) -> bool:
+        """Session observed through Codex Desktop lifecycle hooks."""
+        return self.entrypoint == "codex-desktop"
 
     @property
     def project(self) -> str:
@@ -1216,11 +1224,28 @@ class Collector:
                     log.exception("collecting pid=%s name=%r failed: %r", inst.pid, inst.name, e)
 
         out = list(instances.values())
+        # Codex state comes from lifecycle hooks; exact-session metadata is resolved through
+        # the documented app-server. Keep this additive: Claude collection stays intact.
+        try:
+            from codex_sessions import snapshot as codex_snapshot
+            out.extend(codex_snapshot())
+        except Exception:
+            log.exception("Codex metadata collection failed")
         out.sort(key=lambda i: (not i.alive, i.started_at or 0))
         return out
 
     def focus_instance(self, inst: Instance, label: str = "") -> tuple[bool, str]:
-        """Bring whatever hosts this session to the front: its iTerm2 tab, or the Claude app."""
+        """Bring the session's terminal or desktop app forward where possible."""
+        if inst.is_codex:
+            app = Path("/Applications/ChatGPT.app")
+            if not app.exists():
+                return False, "Codex Desktop app not found"
+            try:
+                result = subprocess.run(["/usr/bin/open", "-a", str(app)],
+                                        capture_output=True, text=True, timeout=5)
+            except Exception as e:
+                return False, repr(e)
+            return (True, "") if result.returncode == 0 else (False, (result.stderr or "open failed")[:300])
         if inst.is_app:
             return self.iterm.focus_app(label)
         return self.iterm.focus(inst.iterm_session, label)

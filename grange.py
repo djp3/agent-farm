@@ -229,7 +229,9 @@ def report(sessions, entries: list[dict], owner: str,
     past it); one still unchecked then is left out until a later call has checked it.
     `sessions` are anything with .name and .status. Call it on the main thread (reported())."""
     deadline = time.monotonic() + budget
-    picked = [s for s in sessions if s.name and _matches(s.name, entries, deadline)]
+    picked = [s for s in sessions if s.name
+              and not (getattr(s, "is_codex", False) and s.status == "unknown")
+              and _matches(s.name, entries, deadline)]
     agents = [{"owner": _fit(owner), "name": _fit(s.name), "state": _fit(s.status)}
               for s in picked[:AGENTS_MAX]]
     return agents, len(picked)

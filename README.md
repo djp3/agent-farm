@@ -1,11 +1,12 @@
 # 🌾 agent-farm 🐓🐓🐓
 
-**Run a dozen Claude Code agents without dealing with a dozen tabs.**
+**Run Claude Code and Codex sessions without dealing with a dozen tabs.**
 
 Keeping your agents working can be tricky: One agent has been waiting twenty minutes for a one-word answer. Another finished an hour
 ago. Something used a third of your week's limit and you can't say what. Enter agent-farm.  It is a deterministic (no LLMs) Mac app that
 puts your whole fleet in one window, with whatever needs you at the top, so your agents keep
-moving and you step in when needed.  Engineered for Claude Code and iTerm2.
+moving and you step in when needed. Engineered first for Claude Code and iTerm2, with Codex
+Desktop sessions shown alongside them.
 
 **[Download for Mac](https://github.com/djp3/agent-farm/releases/latest)** · macOS 27+ on
 Apple silicon · free and open source
@@ -38,13 +39,29 @@ going next, and one click (or `k`) gives any of them another 30 days before purg
 
 ### Installs nothing. Stays on your Mac.
 
-No hooks, no plugins, no changes to your Claude Code setup. agent-farm reads the files Claude
-Code already writes, checks the process list, and listens to iTerm2 over one quiet connection. It sends none of your work anywhere: its only
+No hooks or plugins are installed for Claude Code. Codex status is optional and uses local,
+user-reviewed hooks. agent-farm reads the files Claude Code already writes, checks the process
+list, and listens to iTerm2 over one quiet connection. It sends none of your work anywhere: its only
 network traffic is a daily update check with GitHub and, if you turn plan limits on, the same
 usage and credit balance requests Claude Code makes. If you turn on reporting to
 agent-grange, the names and states of the sessions you pick go to the agent-grange on your
-own Mac, which shares them with your team. Apart from its own settings and log, the only thing it ever
-changes is a session's file modification times, when you press keep.
+own Mac, which shares them with your team. By default agent-farm only reads local data, apart
+from changing Claude session file times when you press keep. Opting into Codex adds or removes
+agent-farm's marked handlers in Codex's user `hooks.json`.
+
+Codex Desktop sessions are opt-in and use local, user-reviewed lifecycle hooks. From a source
+checkout, run `.venv/bin/python main.py --install-codex-hooks`, then review and trust the
+agent-farm definition in Codex Desktop Settings > Hooks. The installer merges its marked handlers
+into `$CODEX_HOME/hooks.json` (or `~/.codex/hooks.json`) and preserves other hooks. It stores only
+session and turn IDs, event names, receipt times, and the source on `SessionStart`; it never stores
+prompt text, tool input, or transcript content. The local app-server resolves the title and working
+folder for each observed session ID without requesting conversation items. Team sharing uses the
+existing owner, title-pattern, and agent-grange flow. `busy` expires after 15 minutes, `waiting`
+after 30 minutes, and `SessionEnd` marks the session `dead`. See the
+[Codex session sharing guide](docs/codex-session-sharing.md) for source and packaged-app commands,
+manual configuration, privacy details, verification, and removal. For the official behavior,
+see [Codex Hooks](https://developers.openai.com/codex/hooks) and
+[Codex app-server](https://developers.openai.com/codex/app-server).
 
 ## Install
 
@@ -57,7 +74,8 @@ Updates take care of themselves: the app checks GitHub once a day and offers eac
 with its notes. **agent-farm ▸ Check for Updates…** checks now. Each update, and the list of
 updates it comes in, is signed, and the app takes nothing that isn't.
 
-You need macOS 27 (Golden Gate) or later on Apple silicon, and Claude Code. To reach iTerm2
+You need macOS 27 (Golden Gate) or later on Apple silicon. Claude Code and Codex Desktop are
+both optional; Codex sessions require the reviewed hook setup described above. To reach iTerm2
 tabs, turn on iTerm2's Python API (iTerm2 ▸ Settings ▸ General ▸ Magic ▸ Enable Python API).
 
 **On macOS 26 (Tahoe) or earlier?** The app is built for macOS 27, so it can't run on an
@@ -470,6 +488,19 @@ Which tab owns which terminal comes from iTerm2's Python API over one connection
 iTerm2 is running (agent-farm never starts it): iTerm2 hands out one pass for it, through
 AppleScript, and then announces every tab that opens, closes or moves. agent-farm re-reads
 the tabs then and once a minute, and brings a tab forward over the same connection.
+
+Codex hooks provide lifecycle signals. `UserPromptSubmit`, `PreModelRequest` and `PostToolUse`
+mark a turn busy; `PermissionRequest` marks it waiting; `Stop` and `Interrupt` mark it idle; and
+`SessionEnd` marks it dead. `SessionStart` alone does not establish a state. After a permission
+request, the row stays waiting until another event or 30 minutes pass. A busy state expires after
+15 minutes without another event. Expired or unresolved state is `unknown` locally and is never
+reported. After a resumed session, sharing stays suspended until a new event establishes a state.
+The documented app-server's `thread/read` resolves only the exact hook-observed session id to a
+title and working folder. Its runtime status is not used because a separate app-server can report
+`notLoaded` while Codex Desktop is active. The title remains the name used by the existing pattern
+selector and by agent-frolic to find a pull request. Pressing `o` brings Codex Desktop forward; the
+app-server does not expose a way for agent-farm to select one particular conversation. See the
+[Codex session sharing guide](docs/codex-session-sharing.md) for setup and event details.
 
 With reporting on, each snapshot's matching sessions go to agent-grange as one `PUT` to
 `http://127.0.0.1:7788/v1/farm`, with a body of `{"agents": [{"owner", "name", "state"}, …]}`.
