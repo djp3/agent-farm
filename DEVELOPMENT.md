@@ -28,7 +28,7 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 | `supervisor.py`, `supervisor.sh` | development runner that restarts `main.py` when a `.py` file changes |
 | `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentFarm`, `Info.plist`) |
 | `linux/` | the GTK/VTE host app (`agent_farm.py`, run by the system's `python3`) and its desktop entry |
-| `packaging/` | the PyInstaller spec and the hardened-runtime entitlements for the Python side |
+| `packaging/` | the PyInstaller spec, shared by both platforms; `macos/` the hardened-runtime entitlements for the Python side, `debian/` the Debian package's control file |
 | `scripts/` | `build_app.sh`, `sign_app.sh`, `release.sh`, `sparkle_tools.sh`, `make_icon.swift`; `build_deb.sh` for Linux; `check_requirements.py`, which both builds run first |
 | `.github/workflows/release.yml` | the same release, run on GitHub's macOS runner |
 | `.github/workflows/linux-ci.yml` | Linux tests and Debian package build on Ubuntu 24.04 |
@@ -187,7 +187,7 @@ Steps, all in that script:
    
    agent-frolic runs the same check.
 7. **Sign** with `scripts/sign_app.sh`, inside-out: every Mach-O in the Python tree, the
-   nested `Python.framework`, the entry executable with `packaging/python.entitlements`,
+   nested `Python.framework`, the entry executable with `packaging/macos/python.entitlements`,
    Sparkle's helpers the way Sparkle's own instructions re-sign them (only `Downloader.xpc`
    keeps the entitlements it ships with; never `--deep`), its framework, then the app. The
    build signs with the first Developer ID Application certificate in the keychain, so a
