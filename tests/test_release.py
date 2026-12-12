@@ -293,6 +293,20 @@ def test_linux_ci_and_release_workflows_build_the_versioned_deb():
     assert "agent-farm_$(tr -d '[:space:]' < VERSION)_amd64.deb" in release
 
 
+def test_macos_ci_is_linux_cis_twin():
+    """Every pull request runs the tests and builds the app on both platforms. The Mac's build
+    is signed ad hoc and sees no secrets, as a pull request from a fork may not."""
+    workflows = ROOT / ".github" / "workflows"
+    mac, linux = (workflows / "macos-ci.yml").read_text(), (workflows / "linux-ci.yml").read_text()
+    for ci in (mac, linux):
+        assert "pull_request:" in ci and "push:\n    branches: [main]" in ci
+        assert "permissions:\n  contents: read" in ci
+        assert "--require-hashes -r requirements.lock" in ci and ".venv/bin/python -m pytest -q" in ci
+    assert "runs-on: macos-latest" in mac and "scripts/build_app.sh" in mac
+    assert 'CODESIGN_IDENTITY: "-"' in mac and "secrets." not in mac
+    assert "codesign --verify --deep --strict dist/agent-farm.app" in mac
+
+
 def test_local_release_can_dispatch_the_linux_attachment_job():
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
     docs = (ROOT / "DEVELOPMENT.md").read_text()

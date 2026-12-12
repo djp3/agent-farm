@@ -32,7 +32,8 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 | `packaging/` | the PyInstaller spec, shared by both platforms; `macos/` the hardened-runtime entitlements for the Python side, `debian/` the Debian package's control file |
 | `scripts/` | `build_app.sh`, `sign_app.sh`, `release.sh`, `sparkle_tools.sh`, `make_icon.swift`; `build_deb.sh` for Linux; `check_requirements.py`, which both builds run first |
 | `.github/workflows/release.yml` | the same release, run on GitHub's macOS runner |
-| `.github/workflows/linux-ci.yml` | Linux tests and Debian package build on Ubuntu 24.04 |
+| `.github/workflows/macos-ci.yml` | on every pull request: the tests, and an ad-hoc-signed build of the app, on GitHub's macOS runner |
+| `.github/workflows/linux-ci.yml` | on every pull request: the tests, and the Debian package build, on Ubuntu 24.04 |
 | `VERSION` | the single source of the version number |
 
 ## Running from source
@@ -76,8 +77,10 @@ nothing of agent-farm's but `desktop.py` and `helpers.py`: the collector asks fo
 while it is still loading, so one that imported the collector would find it half-made.
 
 Each platform also has its own host app around the same PyInstaller core, its own build script
-and its own CI: `macos/` (Swift), `build_app.sh`, `release.yml`; `linux/` (GTK), `build_deb.sh`,
-`linux-ci.yml` and the release's `linux-package` job. Both builds run `check_requirements.py`
+and its own CI: `macos/` (Swift), `packaging/macos/`, `build_app.sh`, `macos-ci.yml` and the
+release's `release` job; `linux/` (GTK), `packaging/debian/`, `build_deb.sh`, `linux-ci.yml` and
+the release's `linux-package` job. Each platform module's tests are `tests/test_<platform>_desktop.py`,
+and what both apps carry (the icon's artwork) is in `resources/`. Both builds run `check_requirements.py`
 first, which holds them to one Python (`BUILD_PYTHON`).
 
 Another platform, Windows say, is a sibling of these two: a `windows_desktop.py` with its
