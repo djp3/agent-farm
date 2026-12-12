@@ -3,8 +3,12 @@ import pty
 import signal
 import subprocess
 import sys
-import linux_desktop
+
 import pytest
+
+import collector
+import linux_desktop
+import mac_desktop
 
 _real_tty_matches = linux_desktop._session_tty_matches
 
@@ -324,3 +328,37 @@ def test_focus_does_not_claim_success_until_the_window_is_active(monkeypatch):
     ok, reason = linux_desktop.focus_session(100, "/dev/pts/3", expected_started_at=1000.0)
     assert not ok
     assert "activation was not confirmed" in reason
+
+
+# ---- the collector on Linux ---------------------------------------------------------------- #
+def test_on_linux_the_collector_uses_linux_tools_and_never_iterm2(monkeypatch):
+    """On Linux the collector's host is X11Host: starting it follows nothing in the background,
+    and no tab map is asked about a tty. git comes from PATH."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(mac_desktop.ITerm2Map, "start_background",
+                        lambda self: (_ for _ in ()).throw(AssertionError("iTerm API must not start")))
+    c = collector.Collector()
+    assert isinstance(c.host, linux_desktop.X11Host)
+    c.host.start()
+    assert collector.find_git() == linux_desktop.find_git()
+    monkeypatch.setattr(
+        collector.subprocess, "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "100 ?\n", ""),
+    )
+    assert collector.Collector._ttys_for([100]) == {}
+    assert c.host.locate(collector.Instance(pid=100, tty="/dev/pts/3")) == ("", "")
+
+
+def test_linux_collector_passes_registry_start_time_and_session_name_to_focus(monkeypatch):
+    calls = []
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(
+        linux_desktop, "focus_session",
+        lambda pid, tty, label="", expected_started_at=None, session_name="":
+            calls.append((pid, tty, label, expected_started_at, session_name)) or (True, ""),
+    )
+    instance = collector.Instance(pid=77, name="agent-farm", tty="/dev/pts/7", started_at=1234.5)
+    assert collector.Collector().focus_instance(instance, "orchard") == (True, "")
+    assert calls == [(77, "/dev/pts/7", "orchard", 1234.5, "agent-farm")]
+    app = collector.Instance(pid=78, entrypoint="claude-desktop")
+    assert collector.Collector().focus_instance(app, "app") == (False, "Claude Desktop focus is unavailable on Linux")

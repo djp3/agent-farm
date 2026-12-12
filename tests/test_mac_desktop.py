@@ -1,12 +1,20 @@
-"""The tab map comes over one connection to iTerm2's Python API: one pass per connection,
-never while iTerm2 is not running, the pass out of the environment once connected, a re-read
-on each announcement and once a minute, and focus over the connection when there is one."""
+"""The Mac's side of desktop.py (mac_desktop.py), as tests/test_linux_desktop.py is Linux's.
+
+The tab map comes over one connection to iTerm2's Python API: one pass per connection, never
+while iTerm2 is not running, the pass out of the environment once connected, a re-read on each
+announcement and once a minute, and focus over the connection when there is one. A session is
+brought forward by activating iTerm2 through Launch Services first. git is Homebrew's, else
+Apple's when the developer tools are installed, else none (Apple's stub would pop up the
+installer dialog). Every helper program is run by absolute path."""
 import asyncio
 import os
+import subprocess
+import sys
 import threading
 
 import pytest
 
+import collector
 import mac_desktop
 from mac_desktop import ITerm2Map
 
@@ -546,3 +554,82 @@ def test_a_lost_connection_is_logged_with_where_it_was_raised_now_and_then(monke
     assert len(lost) == 3 and lost[0].exc_info and not lost[1].exc_info and not lost[2].exc_info
     assert "_closed_at_once" in caplog.text                            # the traceback, once
     assert "trying again in 2s" in lost[1].getMessage()
+
+
+# ---- helper programs, git, and focus -------------------------------------------------------- #
+def _fake_run(answers):
+    """subprocess.run stand-in: answers maps argv[0] (or the full argv tuple) to stdout."""
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        out = answers.get(tuple(cmd), answers.get(cmd[0]))
+        if out is None:
+            return subprocess.CompletedProcess(cmd, 1, "", "no")
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+    return run, calls
+
+
+def test_homebrew_git_preferred(monkeypatch):
+    run, calls = _fake_run({"/opt/homebrew/bin/brew": "/opt/homebrew\n"})
+    monkeypatch.setattr(mac_desktop.subprocess, "run", run)
+    monkeypatch.setattr(os.path, "exists", lambda p: p == "/opt/homebrew/bin/brew")
+    monkeypatch.setattr(os, "access", lambda p, mode: p == "/opt/homebrew/bin/git")
+    assert mac_desktop.find_git() == "/opt/homebrew/bin/git"
+    assert calls == [["/opt/homebrew/bin/brew", "--prefix"]]      # xcode-select never consulted
+
+
+def test_apple_git_when_tools_installed_and_no_brew(monkeypatch):
+    run, calls = _fake_run({"/usr/bin/xcode-select": "/Library/Developer/CommandLineTools\n"})
+    monkeypatch.setattr(mac_desktop.subprocess, "run", run)
+    monkeypatch.setattr(os.path, "exists", lambda p: False)
+    monkeypatch.setattr(os, "access", lambda p, mode: p == "/usr/bin/git")
+    assert mac_desktop.find_git() == "/usr/bin/git"
+
+
+def test_no_git_when_tools_missing(monkeypatch):
+    run, calls = _fake_run({})                                     # xcode-select -p fails
+    monkeypatch.setattr(mac_desktop.subprocess, "run", run)
+    monkeypatch.setattr(os.path, "exists", lambda p: False)
+    monkeypatch.setattr(os, "access", lambda p, mode: True)       # the stub exists, but is unusable
+    assert mac_desktop.find_git() == ""
+
+
+def test_iterm_focus_activates_the_app_before_selecting_the_session(monkeypatch):
+    """macOS ignores an app activating itself from behind another app, and only an
+    active app ordering a window front switches to that window's Space, so iTerm2 is
+    activated through Launch Services first and the session is focused second."""
+    run, calls = _fake_run({mac_desktop.OPEN: "", mac_desktop.IT2: ""})
+    monkeypatch.setattr(mac_desktop.subprocess, "run", run)
+    monkeypatch.setattr(os.path, "exists", lambda path: path == mac_desktop.IT2)
+    m = mac_desktop.ITerm2Map()
+    m.available = True
+    assert m.focus("SESSION-1", "label") == (True, "")
+    assert calls == [[mac_desktop.OPEN, "-b", mac_desktop.ITERM_BUNDLE_ID],
+                     [mac_desktop.IT2, "session", "focus", "SESSION-1"]]
+
+
+def test_iterm_focus_stops_when_activation_fails(monkeypatch):
+    run, calls = _fake_run({})                                     # open and it2 both fail
+    monkeypatch.setattr(mac_desktop.subprocess, "run", run)
+    m = mac_desktop.ITerm2Map()
+    m.available = True
+    ok, why = m.focus("SESSION-1", "label")
+    assert ok is False and why
+    assert calls == [[mac_desktop.OPEN, "-b", mac_desktop.ITERM_BUNDLE_ID]]   # no focus after a failed activation
+
+
+def test_on_the_mac_the_collector_follows_iterm2(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    c = collector.Collector()
+    assert isinstance(c.host, mac_desktop.ITermHost)
+    c.host.map.by_tty = {"/dev/ttys004": {"id": "S-4", "name": "orchard\x07"}}
+    assert c.host.locate(collector.Instance(pid=4, tty="ttys004")) == ("S-4", "orchard\x07")   # cleaned by the collector
+
+
+def test_open_is_absolute_and_git_has_a_way_to_get_it(monkeypatch):
+    run, calls = _fake_run({"/usr/bin/open": ""})
+    monkeypatch.setattr(mac_desktop.subprocess, "run", run)
+    assert ITerm2Map().activate("com.example.app") == (True, "")
+    assert all(cmd[0].startswith("/") for cmd in calls), calls
+    assert "xcode-select --install" in mac_desktop.MacDesktop.git_install_hint
