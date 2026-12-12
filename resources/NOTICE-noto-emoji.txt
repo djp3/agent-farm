@@ -1,8 +1,9 @@
 agent-farm app icon artwork
 ===========================
 
-The rooster in the agent-farm app icon (macos/Resources/rooster.png, drawn into
-AppIcon.icns by scripts/make_icon.swift) is U+1F413 ROOSTER from Noto Emoji's 3D set:
+The rooster in the agent-farm app icon (resources/rooster.png: drawn into the Mac app's
+AppIcon.icns by scripts/make_icon.swift, and the Linux package's icon as it is) is U+1F413
+ROOSTER from Noto Emoji's 3D set:
 
   Source:    https://github.com/googlefonts/noto-emoji  (3D/png/512/emoji_u1f413.png)
   Copyright: Copyright 2013 Google LLC

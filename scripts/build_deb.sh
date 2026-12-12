@@ -52,10 +52,10 @@ cp -a dist/python/agent-farm-core/. "$ROOT/usr/lib/agent-farm/core/"
 install -m 755 linux/agent_farm.py "$ROOT/usr/lib/agent-farm/linux/agent_farm.py"
 install -m 644 VERSION "$ROOT/usr/lib/agent-farm/VERSION"
 install -m 644 linux/agent-farm.desktop "$ROOT/usr/share/applications/agent-farm.desktop"
-install -m 644 macos/Resources/rooster.png \
+install -m 644 resources/rooster.png \
     "$ROOT/usr/share/icons/hicolor/512x512/apps/agent-farm.png"
 install -m 644 LICENSE "$ROOT/usr/share/doc/agent-farm/copyright"
-install -m 644 macos/Resources/NOTICE-noto-emoji.txt \
+install -m 644 resources/NOTICE-noto-emoji.txt \
     "$ROOT/usr/share/doc/agent-farm/NOTICE-noto-emoji.txt"
 sed "s/__VERSION__/$VERSION/g" packaging/debian/control > "$ROOT/DEBIAN/control"
 

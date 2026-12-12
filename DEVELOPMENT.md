@@ -28,6 +28,7 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 | `supervisor.py`, `supervisor.sh` | development runner that restarts `main.py` when a `.py` file changes |
 | `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentFarm`, `Info.plist`) |
 | `linux/` | the GTK/VTE host app (`agent_farm.py`, run by the system's `python3`) and its desktop entry |
+| `resources/` | what both apps carry: the icon's rooster artwork and its license notice |
 | `packaging/` | the PyInstaller spec, shared by both platforms; `macos/` the hardened-runtime entitlements for the Python side, `debian/` the Debian package's control file |
 | `scripts/` | `build_app.sh`, `sign_app.sh`, `release.sh`, `sparkle_tools.sh`, `make_icon.swift`; `build_deb.sh` for Linux; `check_requirements.py`, which both builds run first |
 | `.github/workflows/release.yml` | the same release, run on GitHub's macOS runner |
@@ -171,9 +172,9 @@ Steps, all in that script:
    as a binary framework that SwiftPM downloads into `macos/.build/artifacts`.
 5. **Assemble** `dist/agent-farm.app`: the Swift binary, `Sparkle.framework`, the Python
    tree under `Contents/Resources/agent-farm-core`, the icon (Noto Emoji's 3D rooster from
-   `macos/Resources/rooster.png`, drawn by `scripts/make_icon.swift` whenever the script or
-   the image is newer than the cached `AppIcon.icns`; never Apple's emoji artwork, which is
-   not licensed for redistribution), its license notice, the licenses of Sparkle and SwiftTerm
+   `resources/rooster.png`, which the Linux package uses too, drawn by `scripts/make_icon.swift`
+   whenever the script or the image is newer than the cached `macos/Resources/AppIcon.icns`;
+   never Apple's emoji artwork, which is not licensed for redistribution), its license notice, the licenses of Sparkle and SwiftTerm
    (from the packages SwiftPM fetched, as `LICENSE-Sparkle` and `LICENSE-SwiftTerm` beside
    the app's own; the build stops without them), and `Info.plist` with `VERSION` filled in for both
    `CFBundleShortVersionString` and `CFBundleVersion`.
