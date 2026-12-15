@@ -16,7 +16,7 @@ def built_deb(tmp_path_factory):
 
 def test_deb_contains_launcher_host_core_and_runtime_dependencies(built_deb):
     fields = subprocess.run(
-        ["dpkg-deb", "-f", str(built_deb), "Package", "Version", "Architecture", "Depends"],
+        ["dpkg-deb", "-f", str(built_deb), "Package", "Version", "Architecture", "Depends", "Recommends"],
         capture_output=True, text=True, check=True,
     ).stdout
     contents = subprocess.run(
@@ -28,6 +28,7 @@ def test_deb_contains_launcher_host_core_and_runtime_dependencies(built_deb):
     assert "python3-gi" in fields
     assert "gir1.2-vte-2.91" in fields
     assert "x11-utils" in fields
+    assert "curl" in fields and "Recommends: git" in fields
     assert "./usr/lib/agent-farm/core/agent-farm-core" in contents
     assert "./usr/lib/agent-farm/VERSION" in contents
     assert "./usr/lib/agent-farm/linux/agent_farm.py" in contents

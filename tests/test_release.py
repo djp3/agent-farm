@@ -293,6 +293,21 @@ def test_linux_ci_and_release_workflows_build_the_versioned_deb():
     assert "agent-farm_$(tr -d '[:space:]' < VERSION)_amd64.deb" in release
 
 
+def test_the_debian_package_brings_curl_and_recommends_git():
+    """Plan limits run the system curl, which Ubuntu's desktop install leaves out; the collector
+    shows each session's branch with git, but works without it."""
+    fields = dict(
+        line.split(": ", 1) for line in
+        (ROOT / "packaging" / "debian" / "control").read_text().splitlines()
+        if ": " in line and not line.startswith(" ")
+    )
+    depends = [d.strip() for d in fields["Depends"].split(",")]
+    assert "curl" in depends and "git" not in depends
+    assert [r.strip() for r in fields["Recommends"].split(",")] == ["git"]
+    import linux_desktop
+    assert linux_desktop.LinuxDesktop.curl == "/usr/bin/curl"
+
+
 def test_macos_ci_is_linux_cis_twin():
     """Every pull request runs the tests and builds the app on both platforms. The Mac's build
     is signed ad hoc and sees no secrets, as a pull request from a fork may not."""

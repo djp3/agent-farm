@@ -126,7 +126,7 @@ Build and inspect the versioned package with:
 
     scripts/build_deb.sh
     dpkg-deb -f "dist/agent-farm_$(tr -d '[:space:]' < VERSION)_amd64.deb" \
-        Package Version Architecture Depends
+        Package Version Architecture Depends Recommends
 
 For a desktop smoke test on the target Mint 22.3 Cinnamon/X11 system, install the package with
 `sudo apt install ./dist/agent-farm_<VERSION>_amd64.deb`, launch it from the application menu,
