@@ -199,20 +199,21 @@ def _matching_windows_by_session_name(session_name: str) -> list[str]:
 
 
 def _focus_windows(pid: int, session_name: str = "") -> list[str]:
-    windows = _matching_windows(pid)
-    if len(windows) == 1:
-        return windows
-    if len(windows) > 1:
-        titled_windows = _matching_windows_by_cwd(pid)
-        if len(titled_windows) == 1:
-            return titled_windows
-        if titled_windows:
-            windows = titled_windows
+    """The session's window, chosen only among windows its own ancestors own. One terminal
+    process can own many windows (GNOME Terminal's server owns all of its), so a title then
+    narrows them: the session's folder, or the session's name. A title alone never picks a
+    window: another session can carry the same name."""
+    owned = _matching_windows(pid)
+    if len(owned) <= 1:
+        return owned
+    by_cwd = _matching_windows_by_cwd(pid)
+    if len(by_cwd) == 1:
+        return by_cwd
     if session_name:
-        titled_windows = _matching_windows_by_session_name(session_name)
-        if titled_windows:
-            return titled_windows
-    return windows
+        by_name = [w for w in _matching_windows_by_session_name(session_name) if w in owned]
+        if by_name:
+            return by_name
+    return by_cwd or owned
 
 
 def focus_session(

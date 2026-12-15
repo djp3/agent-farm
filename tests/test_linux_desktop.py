@@ -179,7 +179,7 @@ def test_focus_session_matches_unique_gnome_terminal_session_title(monkeypatch):
             self.pid = pid
 
         def parents(self):
-            return []
+            return [Process(3439)] if self.pid == 100 else []
 
         def cwd(self):
             return "/home/rafael/Projects/agent-farm"
@@ -212,6 +212,42 @@ def test_focus_session_matches_unique_gnome_terminal_session_title(monkeypatch):
     assert ["/usr/bin/wmctrl", "-ia", "0x03"] not in calls
 
 
+def test_a_session_whose_ancestors_own_no_window_is_not_matched_by_title_alone(monkeypatch):
+    """A session under tmux: its ancestors are tmux's, which own no window. Another session of
+    the same name has a GNOME Terminal window; that one must not be raised."""
+    class Process:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def parents(self):
+            return [Process(4000)] if self.pid == 100 else []   # the tmux server
+
+        def cwd(self):
+            return "/home/rafael/Projects/agent-farm"
+
+        def exe(self):
+            return "/usr/libexec/gnome-terminal-server" if self.pid == 3439 else "/usr/bin/tmux"
+
+    monkeypatch.setattr(linux_desktop.psutil, "Process", Process)
+    calls = []
+
+    def run(command, **_kwargs):
+        calls.append(command)
+        if command[:2] == ["/usr/bin/wmctrl", "-lp"]:
+            return subprocess.CompletedProcess(command, 0, "0x02a00004  0  3439  host  ✳ main\n", "")
+        if command[0] == "/usr/bin/xprop":
+            return subprocess.CompletedProcess(
+                command, 0, "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x2a00004\n", ""
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(linux_desktop.subprocess, "run", run)
+    assert linux_desktop.focus_session(
+        100, "/dev/pts/12", expected_started_at=1000.0, session_name="main",
+    ) == (False, "no terminal window matched this session")
+    assert not any(command[:2] == ["/usr/bin/wmctrl", "-ia"] for command in calls)
+
+
 def test_session_name_lookup_logs_when_no_window_title_matches(monkeypatch):
     messages = []
     monkeypatch.setattr(linux_desktop, "_window_list", lambda: [
@@ -230,7 +266,7 @@ def test_focus_session_does_not_guess_between_duplicate_gnome_terminal_titles(mo
             self.pid = pid
 
         def parents(self):
-            return []
+            return [Process(3439)] if self.pid == 100 else []
 
         def cwd(self):
             return "/home/rafael/Projects/agent-farm"
