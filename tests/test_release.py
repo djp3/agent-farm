@@ -317,6 +317,7 @@ def test_macos_ci_is_linux_cis_twin():
         assert "pull_request:" in ci and "push:\n    branches: [main]" in ci
         assert "permissions:\n  contents: read" in ci
         assert "--require-hashes -r requirements.lock" in ci and ".venv/bin/python -m pytest -q" in ci
+        assert "--require-hashes -r requirements-test.lock" in ci
     assert "runs-on: macos-latest" in mac and "scripts/build_app.sh" in mac
     assert 'CODESIGN_IDENTITY: "-"' in mac and "secrets." not in mac
     assert "codesign --verify --deep --strict dist/agent-farm.app" in mac

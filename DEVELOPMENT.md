@@ -39,8 +39,9 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 ## Running from source
 
     python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+    .venv/bin/pip install --require-hashes -r requirements-test.lock   # pytest, for the tests
     ./supervisor.sh                  # runs main.py and hot-reloads it on any .py change
-    .venv/bin/python -m pytest       # the test suite (pytest is not in the requirements)
+    .venv/bin/python -m pytest       # the test suite
     .venv/bin/python main.py         # plain run
     .venv/bin/python main.py --usage --order activity   # one-run overrides of the saved settings
 
@@ -119,7 +120,7 @@ Xvfb):
 
     python3.14 -m venv .venv
     .venv/bin/python -m pip install --require-hashes -r requirements.lock
-    .venv/bin/python -m pip install pytest
+    .venv/bin/python -m pip install --require-hashes -r requirements-test.lock
     .venv/bin/python -m pytest -q
 
 Build and inspect the versioned package with:
@@ -155,6 +156,13 @@ to move them all to their latest versions too:
 
     .venv/bin/pip-compile --generate-hashes --strip-extras --allow-unsafe \
         -o requirements.lock requirements.txt requirements-build.txt
+
+pytest is locked the same way, apart from the app: `requirements-test.txt` pins it, and
+`requirements-test.lock` is made from that after `requirements.lock`, which constrains it, so
+the packages the two share stay at one version. CI installs it with `--require-hashes` too:
+
+    .venv/bin/pip-compile --generate-hashes --strip-extras --allow-unsafe \
+        -o requirements-test.lock requirements-test.txt
 
 Steps, all in that script:
 

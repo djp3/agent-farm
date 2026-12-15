@@ -169,6 +169,38 @@ def test_every_workflow_sets_up_the_python_the_build_checks_for():
     assert f"python{want} -m venv" in (ROOT / "scripts" / "build_deb.sh").read_text()
 
 
+def _locked(lock: Path) -> dict[str, tuple[str, int]]:
+    """name -> (version, number of hashes) for each pin in a pip-compile --generate-hashes lock."""
+    import re
+    pins, name = {}, None
+    for line in lock.read_text().splitlines():
+        if m := re.match(r"^([A-Za-z0-9_.-]+)==(\S+) \\$", line):
+            name = m.group(1).lower()
+            pins[name] = (m.group(2), 0)
+        elif name and line.strip().startswith("--hash=sha256:"):
+            pins[name] = (pins[name][0], pins[name][1] + 1)
+    return pins
+
+
+def test_pytest_is_installed_only_from_its_hash_lock():
+    """CI runs the whole suite with pytest, so pytest and its dependencies are hash-checked like
+    the app's libraries, never installed as whatever PyPI has that day."""
+    test_lock = _locked(ROOT / "requirements-test.lock")
+    app_lock = _locked(ROOT / "requirements.lock")
+    pinned = [line for line in (ROOT / "requirements-test.txt").read_text().splitlines()
+              if line and not line.startswith("#")]
+    assert pinned == ["-c requirements.lock", "pytest==" + test_lock["pytest"][0]]
+    assert all(count for _, count in test_lock.values()), test_lock
+    assert {"pytest", "pluggy", "iniconfig"} <= test_lock.keys()
+    for name in test_lock.keys() & app_lock.keys():
+        assert test_lock[name][0] == app_lock[name][0], name
+    texts = [path.read_text() for path in (ROOT / ".github" / "workflows").glob("*.yml")]
+    texts.append((ROOT / "DEVELOPMENT.md").read_text())
+    for text in texts:
+        assert "pip install pytest" not in text
+    assert sum("--require-hashes -r requirements-test.lock" in text for text in texts) >= 3
+
+
 # --- build_app.sh's own lines for the Python core, run against stand-ins -----------------------
 
 NO_RICH = ('Traceback (most recent call last):\n  File "main.py", line 28, in <module>\n'

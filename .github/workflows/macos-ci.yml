@@ -26,7 +26,7 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/python -m pip install --require-hashes -r requirements.lock
-          .venv/bin/python -m pip install pytest
+          .venv/bin/python -m pip install --require-hashes -r requirements-test.lock
       - name: Run test suite
         run: .venv/bin/python -m pytest -q
       # No secrets here: the app is signed ad hoc, as a local build without a Developer ID is.
