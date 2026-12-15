@@ -115,6 +115,15 @@ def _window_list() -> list[tuple[str, int, str]]:
     return windows
 
 
+def _same_window(a: str, b: str) -> bool:
+    """Compare X11 window ids as numbers: wmctrl pads them to eight hex digits (0x03a00007),
+    xprop does not (0x3a00007)."""
+    try:
+        return int(a, 16) == int(b, 16)
+    except ValueError:
+        return False
+
+
 def _matching_windows(pid: int) -> list[str]:
     """Match window-owning processes against the Claude session's live ancestors."""
     process = psutil.Process(pid)
@@ -261,7 +270,7 @@ def focus_session(
             active = None
         if active and active.returncode == 0:
             match = re.search(r"window id # (0x[0-9a-fA-F]+)", active.stdout)
-            if match and match.group(1).lower() == windows[0].lower():
+            if match and _same_window(match.group(1), windows[0]):
                 log.info("focus %s: activated window %s", label, windows[0])
                 return True, ""
         if time.monotonic() >= deadline:

@@ -318,6 +318,33 @@ def test_focus_waits_longer_for_the_window_manager_to_confirm_activation(monkeyp
     assert linux_desktop.focus_session(100, "/dev/pts/3", expected_started_at=1000.0) == (True, "")
 
 
+def test_focus_confirms_a_window_whose_id_xprop_writes_without_wmctrls_padding(monkeypatch):
+    """wmctrl lists ids padded to eight hex digits; xprop reports the active one unpadded."""
+    pid = os.getpid()
+    calls = []
+
+    def run(cmd, **_kwargs):
+        calls.append(cmd)
+        if cmd[:2] == ["/usr/bin/wmctrl", "-lp"]:
+            return subprocess.CompletedProcess(cmd, 0, f"0x03a00007  0  {pid}  host  ✳ main\n", "")
+        if cmd[0] == "/usr/bin/xprop":
+            return subprocess.CompletedProcess(
+                cmd, 0, "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x3a00007\n", ""
+            )
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(linux_desktop.subprocess, "run", run)
+    assert linux_desktop.focus_session(pid, "/dev/pts/3", expected_started_at=1000.0) == (True, "")
+    assert ["/usr/bin/wmctrl", "-ia", "0x03a00007"] in calls
+
+
+def test_window_ids_compare_as_numbers():
+    assert linux_desktop._same_window("0x03a00007", "0x3a00007")
+    assert linux_desktop._same_window("0x3A00007", "0x03a00007")
+    assert not linux_desktop._same_window("0x03a00007", "0x03a00008")
+    assert not linux_desktop._same_window("0x03a00007", "")
+
+
 def test_focus_does_not_claim_success_until_the_window_is_active(monkeypatch):
     monkeypatch.setattr(linux_desktop, "_matching_windows", lambda pid: ["0x01"])
     def run(cmd, **_kwargs):
