@@ -1,16 +1,19 @@
-"""Linux: X11 terminal windows, Claude Code's credentials file, the XDG folders, git on PATH.
+"""Linux: X11 terminal windows, Claude Code's credentials file, the XDG folders, git.
 
 LinuxDesktop and X11Host are Linux's side of desktop.py. A session is brought forward by
 finding the X11 window of the terminal it runs in (wmctrl and xprop) and activating it; that is
 best-effort, and unavailable on Wayland. Claude Code on Linux keeps its sign-in only in its
 credentials file, so there is no store to look in first.
+
+Helper programs are run by absolute path, so nothing is resolved through a PATH entry that a
+user-level process could write to (Ubuntu's ~/.profile puts ~/.local/bin first). git is looked
+for where apt puts it, then where a build from source does; both are writable only by root.
 """
 from __future__ import annotations
 
 import logging
 import os
 import re
-import shutil
 import subprocess
 import time
 import unicodedata
@@ -21,6 +24,11 @@ import psutil
 from desktop import Desktop, FocusSupport, SessionHost
 
 log = logging.getLogger("agent_farm.linux")
+
+PS = "/bin/ps"                       # as collector.PS; on merged-/usr systems it is /usr/bin/ps
+WMCTRL = "/usr/bin/wmctrl"           # the wmctrl package
+XPROP = "/usr/bin/xprop"             # x11-utils
+GIT_CANDIDATES = ("/usr/bin/git", "/usr/local/bin/git")
 
 
 def _xdg_dir(variable: str, default: str, app: str) -> Path:
@@ -33,9 +41,13 @@ def _xdg_dir(variable: str, default: str, app: str) -> Path:
     return path / app
 
 
+def _installed(path: str) -> bool:
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
 def find_git() -> str:
-    """Return git from PATH, or an empty string when it is unavailable."""
-    return shutil.which("git") or ""
+    """apt's git, else one built from source into /usr/local, else ''."""
+    return next((git for git in GIT_CANDIDATES if _installed(git)), "")
 
 
 def focus_available() -> tuple[bool, str]:
@@ -45,9 +57,9 @@ def focus_available() -> tuple[bool, str]:
         return False, "X11 terminal focus is unavailable on Wayland"
     if not os.environ.get("DISPLAY"):
         return False, "no X11 display is available"
-    if not shutil.which("wmctrl"):
+    if not _installed(WMCTRL):
         return False, "wmctrl is not installed"
-    if not shutil.which("xprop"):
+    if not _installed(XPROP):
         return False, "xprop is not installed"
     return True, ""
 
@@ -69,12 +81,9 @@ def _same_session_process(pid: int, expected_started_at: float | None) -> bool:
 
 def _session_tty_matches(pid: int, tty: str) -> bool:
     """Read the process's current TTY; unlike psutil's terminal map, this is not cached."""
-    ps = shutil.which("ps")
-    if not ps:
-        return False
     try:
         result = subprocess.run(
-            [ps, "-o", "tty=", "-p", str(pid)],
+            [PS, "-o", "tty=", "-p", str(pid)],
             capture_output=True, text=True, timeout=2, check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -90,12 +99,9 @@ def _session_tty_matches(pid: int, tty: str) -> bool:
 
 
 def _window_list() -> list[tuple[str, int, str]]:
-    wmctrl = shutil.which("wmctrl")
-    if not wmctrl:
-        return []
     try:
         result = subprocess.run(
-            [wmctrl, "-lp"], capture_output=True, text=True, timeout=3, check=False,
+            [WMCTRL, "-lp"], capture_output=True, text=True, timeout=3, check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         log.info("listing X11 windows failed: %s", exc)
@@ -250,7 +256,7 @@ def focus_session(
     except Exception as exc:
         log.info("focus %s: could not revalidate session window: %s", label, exc)
         return False, "could not revalidate this session's terminal window"
-    command = [shutil.which("wmctrl") or "wmctrl", "-ia", windows[0]]
+    command = [WMCTRL, "-ia", windows[0]]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=3, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -259,12 +265,11 @@ def focus_session(
     if result.returncode:
         log.info("focus %s: wmctrl exited %d: %s", label, result.returncode, result.stderr[:300])
         return False, "the window manager could not activate the terminal"
-    xprop = shutil.which("xprop")
     deadline = time.monotonic() + 3.0
     while True:
         try:
             active = subprocess.run(
-                [xprop, "-root", "_NET_ACTIVE_WINDOW"],
+                [XPROP, "-root", "_NET_ACTIVE_WINDOW"],
                 capture_output=True, text=True, timeout=2, check=False,
             )
         except (OSError, subprocess.SubprocessError):

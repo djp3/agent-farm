@@ -3,6 +3,7 @@ import pty
 import signal
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -19,16 +20,30 @@ def focus_enabled(monkeypatch):
     monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     monkeypatch.setattr(
-        linux_desktop.shutil, "which",
-        lambda name: f"/usr/bin/{name}" if name in {"wmctrl", "xprop", "ps"} else None,
+        linux_desktop, "_installed", lambda path: path in {linux_desktop.WMCTRL, linux_desktop.XPROP},
     )
     monkeypatch.setattr(linux_desktop, "_process_started_at", lambda pid: 1000.0)
     monkeypatch.setattr(linux_desktop, "_session_tty_matches", lambda pid, tty: True)
 
 
-def test_find_git_uses_path(monkeypatch):
-    monkeypatch.setattr(linux_desktop.shutil, "which", lambda name: "/usr/bin/git" if name == "git" else None)
+def test_find_git_prefers_apts_then_a_source_build_and_never_searches_path(monkeypatch):
+    monkeypatch.setenv("PATH", "/home/someone/.local/bin")
+    present = {"/usr/bin/git", "/usr/local/bin/git"}
+    monkeypatch.setattr(linux_desktop, "_installed", lambda path: path in present)
     assert linux_desktop.find_git() == "/usr/bin/git"
+    present.discard("/usr/bin/git")
+    assert linux_desktop.find_git() == "/usr/local/bin/git"
+    present.clear()
+    assert linux_desktop.find_git() == ""
+
+
+def test_every_helper_is_run_by_absolute_path():
+    """Nothing is looked up on PATH, where Ubuntu puts the user-writable ~/.local/bin first."""
+    source = Path(linux_desktop.__file__).read_text()
+    assert "shutil" not in source and "which(" not in source
+    helpers = [linux_desktop.PS, linux_desktop.WMCTRL, linux_desktop.XPROP, *linux_desktop.GIT_CANDIDATES]
+    assert all(os.path.isabs(helper) for helper in helpers)
+    assert linux_desktop.PS == collector.PS
 
 
 def test_focus_session_refuses_when_no_matching_window(monkeypatch):
@@ -39,7 +54,6 @@ def test_focus_session_refuses_when_no_matching_window(monkeypatch):
 
 
 def test_window_list_parses_titles_with_spaces(monkeypatch):
-    monkeypatch.setattr(linux_desktop.shutil, "which", lambda name: "/usr/bin/wmctrl")
     monkeypatch.setattr(linux_desktop.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
         a[0], 0, "0x01200004  0  3439  host  Agent Farm — Monitor\n", ""
     ))
@@ -68,15 +82,12 @@ def test_focus_is_unavailable_without_display(monkeypatch):
 def test_focus_is_unavailable_when_wmctrl_is_missing(monkeypatch):
     monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
-    monkeypatch.setattr(linux_desktop.shutil, "which", lambda name: None)
+    monkeypatch.setattr(linux_desktop, "_installed", lambda path: False)
     assert linux_desktop.focus_available() == (False, "wmctrl is not installed")
 
 
 def test_focus_is_unavailable_when_xprop_is_missing(monkeypatch):
-    monkeypatch.setattr(
-        linux_desktop.shutil, "which",
-        lambda name: "/usr/bin/wmctrl" if name == "wmctrl" else None,
-    )
+    monkeypatch.setattr(linux_desktop, "_installed", lambda path: path == linux_desktop.WMCTRL)
     assert linux_desktop.focus_available() == (False, "xprop is not installed")
 
 

@@ -15,7 +15,7 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 | `collector.py` | the passive data layer: registry, transcripts, subagents, the shells under each session, and git; which tab or window holds a session comes from the platform's session host; `python collector.py` prints a one-shot dump |
 | `desktop.py` | the platform interface: `Desktop` (where the packaged app keeps its files, which git, where Claude Code keeps its sign-in, the window's wording) and `SessionHost` (what sessions run in, and bringing one forward); `current()` picks this computer's. See [Platforms](#platforms) |
 | `mac_desktop.py` | the Mac's side: the iTerm2 tab map over one Python API connection that follows iTerm2's layout announcements (`it2` only as a focus fallback), the Claude app, the Keychain, `~/Library`, Homebrew's or Apple's git |
-| `linux_desktop.py` | Linux's side: best-effort X11 window focus (`wmctrl`, `xprop`), the credentials file, the XDG folders, git on `PATH` |
+| `linux_desktop.py` | Linux's side: best-effort X11 window focus (`wmctrl`, `xprop`), the credentials file, the XDG folders, git (apt's, then `/usr/local`'s) |
 | `helpers.py` | the few helpers the collector shares with the platform modules |
 | `usage.py` | incremental transcript scanner behind the usage panel: daily tokens and cost, and when each agent was running over the last day, background commands included |
 | `projects.py` | which project a folder belongs to: its git repo (worktrees merged, clones merged by origin), else the folder its session started in |
