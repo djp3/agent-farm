@@ -7,12 +7,21 @@ import sys
 import os
 import signal
 
+# The app's one name: its GApplication id, its desktop entry (net.djp3.agent-farm.desktop, the
+# name GNOME and Wayland look for) and that entry's StartupWMClass, which X11 docks match.
+APP_ID = "net.djp3.agent-farm"
+
 try:
     import gi
 
     gi.require_version("Gtk", "3.0")
     gi.require_version("Vte", "2.91")
-    from gi.repository import Gio, GLib, Gtk, Vte
+    from gi.repository import GLib
+
+    # Before Gtk loads: on X11 the window's WM_CLASS is made from the program name, which is
+    # otherwise this script's file name.
+    GLib.set_prgname(APP_ID)
+    from gi.repository import Gio, Gtk, Vte
 except (ImportError, ValueError) as exc:
     print(
         "GTK/VTE dependencies are missing. Install python3-gi, gir1.2-gtk-3.0, "
@@ -171,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"core executable does not exist: {core_path}", file=sys.stderr)
         return 1
     version = _read_version()
-    app = Gtk.Application(application_id="net.djp3.agent-farm", flags=Gio.ApplicationFlags.NON_UNIQUE)
+    app = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
     window_ref = {}
 
     def add_action(name, callback):

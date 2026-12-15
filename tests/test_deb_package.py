@@ -32,7 +32,7 @@ def test_deb_contains_launcher_host_core_and_runtime_dependencies(built_deb):
     assert "./usr/lib/agent-farm/core/agent-farm-core" in contents
     assert "./usr/lib/agent-farm/VERSION" in contents
     assert "./usr/lib/agent-farm/linux/agent_farm.py" in contents
-    assert "./usr/share/applications/agent-farm.desktop" in contents
+    assert "./usr/share/applications/net.djp3.agent-farm.desktop" in contents
     assert "./usr/share/icons/hicolor/512x512/apps/agent-farm.png" in contents
     assert "./usr/share/doc/agent-farm/copyright" in contents
     assert "./usr/share/doc/agent-farm/NOTICE-noto-emoji.txt" in contents
@@ -47,7 +47,7 @@ def test_deb_version_and_desktop_entry_use_repository_version(built_deb, tmp_pat
     ).stdout.strip()
     assert package_version == version
     subprocess.run(["dpkg-deb", "-x", str(built_deb), str(tmp_path)], check=True)
-    entry = (tmp_path / "usr/share/applications/agent-farm.desktop").read_text()
+    entry = (tmp_path / "usr/share/applications/net.djp3.agent-farm.desktop").read_text()
     assert "Exec=/usr/bin/python3 /usr/lib/agent-farm/linux/agent_farm.py" in entry
 
 

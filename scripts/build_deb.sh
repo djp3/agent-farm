@@ -51,7 +51,7 @@ mkdir -p \
 cp -a dist/python/agent-farm-core/. "$ROOT/usr/lib/agent-farm/core/"
 install -m 755 linux/agent_farm.py "$ROOT/usr/lib/agent-farm/linux/agent_farm.py"
 install -m 644 VERSION "$ROOT/usr/lib/agent-farm/VERSION"
-install -m 644 linux/agent-farm.desktop "$ROOT/usr/share/applications/agent-farm.desktop"
+install -m 644 linux/net.djp3.agent-farm.desktop "$ROOT/usr/share/applications/net.djp3.agent-farm.desktop"
 install -m 644 resources/rooster.png \
     "$ROOT/usr/share/icons/hicolor/512x512/apps/agent-farm.png"
 install -m 644 LICENSE "$ROOT/usr/share/doc/agent-farm/copyright"
