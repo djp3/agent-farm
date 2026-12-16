@@ -173,7 +173,9 @@ def _parse_time(value: object) -> float | None:
 
 
 def _read_events(now: float | None = None) -> dict[str, dict]:
-    """Read recent metadata-only hook events; malformed rows are ignored fail-closed."""
+    """Each session's last event among the recent ones; malformed rows are ignored fail-closed.
+    The hook appends under a lock, so a later row is a later event, whatever its time says: the
+    clock can be set back, and a time that cannot be read says nothing."""
     now = time.time() if now is None else now
     latest: dict[str, dict] = {}
     try:
@@ -200,11 +202,9 @@ def _read_events(now: float | None = None) -> dict[str, dict]:
             continue
         invalid_time = received is None
         received = now if invalid_time else received
-        prior = latest.get(sid)
-        if prior is None or received >= prior["_received_ts"]:
-            latest[sid] = {"event": name, "turn_id": event.get("turn_id"),
-                           "source": event.get("source"),
-                           "_received_ts": received, "_invalid_time": invalid_time}
+        latest[sid] = {"event": name, "turn_id": event.get("turn_id"),
+                       "source": event.get("source"),
+                       "_received_ts": received, "_invalid_time": invalid_time}
     return latest
 
 

@@ -258,3 +258,28 @@ def test_rows_that_make_no_sense_never_hide_the_other_sessions(tmp_path, monkeyp
     assert set(got) == {"thr_ok", "thr_no_time"}
     assert codex_sessions._event_status(got["thr_ok"], 101)[0] == "idle"
     assert codex_sessions._event_status(got["thr_no_time"], 101)[0] == "unknown"
+
+
+def _write(path, *rows):
+    """Event rows as (event, seconds) or (event, seconds, more fields), all for session thr_1."""
+    path.write_text("".join(json.dumps({"session_id": "thr_1", "event": row[0], "received_at": _ts(row[1])
+                                        if isinstance(row[1], (int, float)) else row[1],
+                                        **(row[2] if len(row) > 2 else {})}) + "\n" for row in rows))
+
+
+@pytest.fixture
+def state(tmp_path, monkeypatch):
+    """Write these rows as the events file, and say what thr_1's state then is at `now`."""
+    target = tmp_path / "events.jsonl"
+    monkeypatch.setattr(codex_sessions, "EVENTS_FILE", target)
+
+    def state(*rows, now):
+        _write(target, *rows)
+        return codex_sessions._event_status(codex_sessions._read_events(now=now)["thr_1"], now)[0]
+    return state
+
+
+def test_the_last_event_written_wins_whatever_its_time_says(state):
+    assert state(("PermissionRequest", "garbage"), ("UserPromptSubmit", 100), now=101) == "busy"
+    # the clock is set back ten minutes after the approval was asked for
+    assert state(("PermissionRequest", 700), ("Stop", 100), now=101) == "idle"
