@@ -29,6 +29,13 @@ enum Theme {
 final class FirstClickTerminalView: LocalProcessTerminalView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    /// With Metal, the text is drawn in a view that lies on top of this one. The mouse would land
+    /// there, on a view that leaves the first click to AppKit; it is meant for this one.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit?.layer is CAMetalLayer ? self : hit
+    }
+
     /// The names the monitor can ask for that have a cursor of their own; any other name,
     /// "default" among them, is the I-beam.
     private static let pointers: [String: NSCursor] = [
@@ -189,12 +196,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Loca
         t.fontSmoothing = fontSmoothing
         t.followPointerRequests()
         w.contentView?.addSubview(t)
+        drawWithMetal(t)
         terminal = t
         window = w
 
         w.makeKeyAndOrderFront(nil)
         w.makeFirstResponder(t)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Has the GPU draw the text, which takes the window about half the CPU. SwiftTerm draws
+    /// without it unless asked, and goes on doing so where Metal cannot start.
+    private func drawWithMetal(_ view: LocalProcessTerminalView) {
+        do {
+            try view.setUseMetal(true)
+        } catch {
+            NSLog("agent-farm: drawing without Metal: \(error)")
+        }
     }
 
     /// The window has gone out of everyone's sight, or come back.

@@ -27,7 +27,7 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 | `grange.py` | reporting to agent-grange: which sessions go (the patterns from the settings, `reported(name, patterns)`, and `samples(pattern)`, which draws strings a pattern matches from Python's own parse of it), `report()` for the entries, `Reporter` for when a push is due, `History` for when reporting was on and how the grange answered (the band under agents at work), and `put_farm()`, the `PUT /v1/farm` to the grange on this Mac. The contract is agent-grange's `docs/requirements.md`, sections 4.1 and 5.1 |
 | `apppaths.py` | where logs and settings live: next to the code from a checkout, else where the platform says (`~/Library` on the Mac, the XDG config and state folders on Linux) |
 | `supervisor.py`, `supervisor.sh` | development runner that restarts `main.py` when a `.py` file changes |
-| `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentFarm`, `Info.plist`) |
+| `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentFarm`, `Info.plist`). SwiftTerm draws with Metal where it can, at about half the CPU; it draws emoji a little smaller then |
 | `linux/` | the GTK/VTE host app (`agent_farm.py`, run by the system's `python3`) and its desktop entry |
 | `resources/` | what both apps carry: the icon's rooster artwork and its license notice |
 | `packaging/` | the PyInstaller spec, shared by both platforms; `macos/` the hardened-runtime entitlements for the Python side, `debian/` the Debian package's control file |
