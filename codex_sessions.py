@@ -204,10 +204,27 @@ def _read_events(now: float | None = None) -> dict[str, dict]:
             continue                        # Codex shortened the conversation; the turn goes on
         invalid_time = received is None
         received = now if invalid_time else received
-        latest[sid] = {"event": name, "turn_id": event.get("turn_id"),
+        approvals = _approvals_after(latest[sid]["_approvals"] if sid in latest else {}, event, received)
+        latest[sid] = {"event": name, "turn_id": event.get("turn_id"), "_approvals": approvals,
                        "source": event.get("source"),
                        "_received_ts": received, "_invalid_time": invalid_time}
     return latest
+
+
+def _approvals_after(approvals: dict[str, float], event: dict, received: float) -> dict[str, float]:
+    """The approvals still asked for after this event: {agent: when}, "" for the main agent.
+    Tools run side by side, so one finishing (PostToolUse) does not say that another was
+    approved. An agent's next model request does: Codex makes it once all its tools are done.
+    Anything else of the main agent's (a prompt, the turn's end) leaves nothing to approve."""
+    name, agent = event["event"], event.get("agent_id")
+    agent = agent if isinstance(agent, str) else ""
+    if name == "PermissionRequest":
+        return {**approvals, agent: received}
+    if name == "PostToolUse":
+        return approvals
+    if name == "PreModelRequest" or agent:
+        return {a: t for a, t in approvals.items() if a != agent}
+    return {}
 
 
 def _event_status(event: dict, now: float) -> tuple[str, float]:
@@ -215,6 +232,9 @@ def _event_status(event: dict, now: float) -> tuple[str, float]:
     age = now - since
     if event.get("_invalid_time") or age < -300:
         return "unknown", since
+    asked = [t for t in event.get("_approvals", {}).values() if now - t <= WAITING_TTL_S]
+    if asked:
+        return "waiting", min(asked)
     if name in _BUSY_EVENTS:
         return ("unknown" if age > BUSY_TTL_S else "busy"), since
     if name == "PermissionRequest":

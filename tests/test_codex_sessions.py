@@ -31,7 +31,7 @@ def test_hook_records_only_lifecycle_metadata(tmp_path):
 
     assert accepted
     row = json.loads(target.read_text())
-    assert set(row) == {"session_id", "turn_id", "event", "source", "received_at"}
+    assert set(row) == {"session_id", "turn_id", "agent_id", "event", "source", "received_at"}
     assert row["session_id"] == "thr_1"
     assert row["turn_id"] == "turn_1"
     assert row["event"] == "PermissionRequest"
@@ -291,3 +291,30 @@ def test_compacting_the_conversation_does_not_change_the_state(state):
     assert state(("Stop", 100), compact, now=102) == "idle"
     assert state(compact, now=102) == "unknown"                     # nothing known before it
     assert state(("Stop", 100), ("SessionStart", 101, {"source": "resume"}), now=102) == "unknown"
+
+
+def test_an_approval_stays_asked_for_while_other_tools_finish(state):
+    asked, done = ("PermissionRequest", 100), ("PostToolUse", 110)
+    assert state(asked, done, now=111) == "waiting"
+    assert state(asked, done, ("PreModelRequest", 120), now=121) == "busy"     # every tool is done
+    for over in ("Stop", "Interrupt"):
+        assert state(asked, done, (over, 120), now=121) == "idle"
+    assert state(asked, done, ("UserPromptSubmit", 120), now=121) == "busy"
+    late = 100 + codex_sessions.WAITING_TTL_S + 1
+    assert state(asked, ("PostToolUse", late - 5), now=late) == "busy"         # asked too long ago
+
+
+def test_one_agents_progress_does_not_answer_for_another(state):
+    sub = {"agent_id": "agent_7"}
+    asked = ("PermissionRequest", 100, sub)
+    assert state(asked, ("PreModelRequest", 110), now=111) == "waiting"        # the main agent goes on
+    assert state(asked, ("PreModelRequest", 110, {"agent_id": "agent_8"}), now=111) == "waiting"
+    assert state(asked, ("PreModelRequest", 110, sub), now=111) == "busy"
+    assert state(asked, ("Stop", 110), now=111) == "idle"                      # the turn is over
+
+
+def test_waiting_is_counted_from_when_it_was_asked(tmp_path, monkeypatch):
+    target = tmp_path / "events.jsonl"
+    monkeypatch.setattr(codex_sessions, "EVENTS_FILE", target)
+    _write(target, ("PermissionRequest", 100), ("PostToolUse", 160))
+    assert codex_sessions._event_status(codex_sessions._read_events(now=200)["thr_1"], 200) == ("waiting", 100)

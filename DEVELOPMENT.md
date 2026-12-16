@@ -56,7 +56,7 @@ Codex sessions are opt-in. See the public [Codex session sharing guide](docs/cod
 for installation, hook trust, event states, privacy, verification, and removal. From a checkout,
 `.venv/bin/python main.py --install-codex-hooks` merges marked metadata-only handlers into the
 user `hooks.json`; `--print-codex-hooks` generates the installation-specific configuration and
-`--remove-codex-hooks` removes only agent-farm's handlers. The hook stores session ID, turn ID,
+`--remove-codex-hooks` removes only agent-farm's handlers. The hook stores session, turn and subagent ID,
 event, receipt time, and `SessionStart` source; app-server requests only `thread/read` metadata
 for observed IDs. The installed command names the events file, so from a checkout the hook, which
 Codex waits for on every event, loads nothing of agent-farm's; in the packaged app it is the core

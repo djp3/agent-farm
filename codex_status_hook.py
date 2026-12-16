@@ -34,10 +34,12 @@ def record(event: object, path: Path) -> bool:
     if name not in ALLOWED or not isinstance(session_id, str) or not session_id:
         return False
     turn_id = event.get("turn_id")
+    agent_id = event.get("agent_id")            # set when the event is a subagent's
     source = event.get("source")
     row = {
         "session_id": session_id,
         "turn_id": turn_id if isinstance(turn_id, str) else None,
+        "agent_id": agent_id if isinstance(agent_id, str) else None,
         "event": name,
         "source": source if name == "SessionStart" and isinstance(source, str) else None,
         "received_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),

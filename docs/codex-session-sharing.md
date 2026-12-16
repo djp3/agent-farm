@@ -87,7 +87,7 @@ fields, but agent-farm stores only these fields in `codex-events.jsonl`, in
 `~/.config/agent-farm`) on Linux:
 
 - the exact Codex session ID;
-- the turn ID, when present;
+- the turn ID, when present, and the subagent's ID when the event is a subagent's;
 - the hook event name and local receipt time;
 - the session source on `SessionStart` only.
 
@@ -108,7 +108,8 @@ transcript items. The working folder is local metadata and is not sent to agent-
 | `SessionStart` | Does not establish a state; the session remains `unknown` until another event. After Codex compacts a conversation, the state stays what it was |
 
 A busy state becomes `unknown` after 15 minutes without another event. Waiting remains until
-another event or 30 minutes pass. Missing, invalid, expired, or unresolved state is `unknown`
+Codex goes on (its next model request, or the end of the turn) or 30 minutes pass: another tool
+finishing meanwhile does not mean that yours was approved. Missing, invalid, expired, or unresolved state is `unknown`
 locally and is not shared.
 
 `SessionEnd` means the Codex main-thread session ended. Codex can send it when a conversation is
@@ -137,8 +138,8 @@ No code change to agent-grange, agent-frolic, or agent-grange-viz is needed for 
 
 - Create a Codex Desktop session and submit a prompt. It should appear locally with its Codex
   title and `busy` state. When the turn stops, it should become `idle`.
-- If you request an approval, it should show `waiting` until another event arrives or the
-  30-minute limit is reached.
+- If you request an approval, it should show `waiting` until you answer it and its tool is done, or
+  the 30-minute limit is reached.
 - Confirm that a session with an enabled matching title pattern appears in agent-grange with
   your owner, the session title, and the current state.
 - End or archive a test session to observe `dead`. Resume it and confirm that it remains
