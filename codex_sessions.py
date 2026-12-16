@@ -303,7 +303,10 @@ def snapshot(now: float | None = None) -> list[Instance]:
     out = []
     for session_id in _session_ids(events, now):
         thread = _read_metadata(session_id, now)
-        out.append(_as_instance(session_id, events[session_id], thread, now))
+        inst = _as_instance(session_id, events[session_id], thread, now)
+        if events[session_id]["event"] == "SessionEnd" and inst.status == "unknown":
+            continue                        # over, and without a title: deleted, or never given one
+        out.append(inst)
     return out
 
 

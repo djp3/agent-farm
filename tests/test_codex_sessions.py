@@ -340,3 +340,14 @@ def test_ended_and_silent_sessions_leave_the_list(tmp_path, monkeypatch):
     rows = codex_sessions.snapshot(now=now)
     assert [(i.name, i.status) for i in rows] == [("ended", "dead"), ("idle", "idle")]
     assert asked == ["ended", "idle"]                    # and Codex is not asked about the others
+
+
+def test_an_ended_session_without_a_title_is_not_shown_as_a_live_one(tmp_path, monkeypatch):
+    events = tmp_path / "events.jsonl"
+    monkeypatch.setattr(codex_sessions, "EVENTS_FILE", events)
+    for thread in (None, {"name": None, "cwd": "/repo"}):          # deleted; never given a title
+        monkeypatch.setattr(codex_sessions, "_read_metadata", lambda sid, now: thread)
+        _write(events, ("Stop", 100), ("SessionEnd", 110))
+        assert codex_sessions.snapshot(now=111) == []
+        _write(events, ("Stop", 100))
+        assert [(i.status, i.alive) for i in codex_sessions.snapshot(now=111)] == [("unknown", True)]
