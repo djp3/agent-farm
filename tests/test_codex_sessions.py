@@ -10,8 +10,10 @@ import pytest
 import apppaths
 import codex_sessions
 import codex_status_hook
+import collector
 import desktop
 import grange
+import main
 
 ROOT = Path(__file__).resolve().parent.parent
 EVENT = json.dumps({"hook_event_name": "Stop", "session_id": "thr_1"})
@@ -351,3 +353,21 @@ def test_an_ended_session_without_a_title_is_not_shown_as_a_live_one(tmp_path, m
         assert codex_sessions.snapshot(now=111) == []
         _write(events, ("Stop", 100))
         assert [(i.status, i.alive) for i in codex_sessions.snapshot(now=111)] == [("unknown", True)]
+
+
+def test_a_session_of_the_command_line_tool_is_not_called_a_desktop_one():
+    event = {"event": "Stop", "_received_ts": 100}
+    def made(**thread):
+        return codex_sessions._as_instance("thr_1", event, {"name": "orchard", "cwd": "/repo", **thread}, 101)
+    for source in ("cli", "exec"):
+        inst = made(source=source)
+        assert inst.is_codex and not inst.is_codex_app
+        assert main.row_glyphs(inst) == []
+        assert "Codex in a terminal" in main.detail_text(inst, 101).plain
+        host = type("Host", (), {"focus": lambda *a: pytest.fail("focused something")})()
+        ok, why = collector.Collector.focus_instance(type("C", (), {"host": host})(), inst)
+        assert not ok and "terminal" in why
+    for other in ({"source": "vscode"}, {"source": {"custom": "x"}}, {"source": "unknown"}, {}):
+        assert made(**other).is_codex_app, other
+    # shared with the team like any other
+    assert grange.report([made(source="cli")], [{"pattern": "orchard", "enabled": True}], "joao")[1] == 1

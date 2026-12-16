@@ -19,6 +19,10 @@ local agent-farm process.
   enabled in agent-farm, a GitHub owner must be available, and an enabled name pattern must match
   the Codex session title. Local Codex status works without team reporting.
 
+Codex's hooks belong to the user, not to one app, so sessions of the command-line `codex` are listed
+too. They are marked as running in a terminal, and `o` cannot bring them forward: Codex does not say
+which terminal that is.
+
 ## Install the hooks
 
 The installer merges agent-farm's marked handlers into the user-level Codex hooks file. It

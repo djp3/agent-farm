@@ -35,6 +35,7 @@ EVENTS_FILE = codex_events_file()
 _BUSY_EVENTS = {"UserPromptSubmit", "PreModelRequest", "PostToolUse"}
 _IDLE_EVENTS = {"Stop", "Interrupt"}
 _ALLOWED_EVENTS = _BUSY_EVENTS | _IDLE_EVENTS | {"SessionStart", "PermissionRequest", "SessionEnd"}
+_TERMINAL_SOURCES = {"cli", "exec"}      # a thread's source, when the command-line tool started it
 _lock = threading.RLock()
 _client: "AppServerClient | None" = None
 _metadata_cache: dict[str, tuple[float, dict | None]] = {}
@@ -287,11 +288,13 @@ def _as_instance(session_id: str, event: dict, thread: dict | None, now: float) 
     if not isinstance(cwd, str):
         cwd = ""
     visible_state = state if thread and name else "unknown"
+    source = thread.get("source") if isinstance(thread, dict) else None     # a string, or an object for some
+    in_terminal = isinstance(source, str) and source in _TERMINAL_SOURCES
     short_id = session_id[-8:].lstrip("_-") or session_id[-8:]
     return Instance(
         pid=_synthetic_pid(session_id), session_id=session_id,
         name=name or f"Codex session {short_id}", cwd=cwd,
-        kind="codex", entrypoint="codex-desktop", started_at=None,
+        kind="codex", entrypoint="codex-cli" if in_terminal else "codex-desktop", started_at=None,
         status=visible_state, status_since=status_since, alive=visible_state != "dead",
     )
 

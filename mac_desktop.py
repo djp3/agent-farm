@@ -551,7 +551,7 @@ class ITermHost(SessionHost):
         return f"iTerm session {inst.host_session!r} title {inst.host_title!r}"
 
     def focus(self, inst, label: str = "") -> tuple[bool, str]:
-        if inst.is_codex:
+        if inst.is_codex_app:
             return focus_codex(label)
         if inst.is_app:
             return self.map.focus_app(label)

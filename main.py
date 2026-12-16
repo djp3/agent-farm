@@ -435,7 +435,7 @@ def row_glyphs(i: Instance) -> list[tuple[str, str]]:
     """What a head row shows in the strip column: the desktop-app marker, then its agents.
     Keeping the marker in that column lines it up with the tallies on every row instead of
     trailing the name."""
-    return ([APP_MARK] if i.is_app or i.is_codex else []) + agent_glyphs(i.agents)
+    return ([APP_MARK] if i.is_app or i.is_codex_app else []) + agent_glyphs(i.agents)
 
 
 def strip_column_width(instances: list[Instance]) -> int:
@@ -708,8 +708,10 @@ def detail_text(obj, now: float) -> Text:
            look_of(i).icon)
         if i.is_app:
             kv("where", "Claude desktop app  (o brings the app forward)", "cyan")
-        elif i.is_codex:
+        elif i.is_codex_app:
             kv("where", "Codex Desktop session  (o brings the app forward)", "cyan")
+        elif i.is_codex:
+            kv("where", "Codex in a terminal", "cyan")
         kv("cwd", i.cwd or "(unknown)")
         if i.git and i.git.get("error") == "no git":
             kv("git", f"git not found: {desktop.current().git_install_hint}", "yellow")
@@ -2676,7 +2678,7 @@ class AgentFarm(App):
         if not isinstance(inst, Instance):
             return
         # a Codex session has no process of its own here, so its pid is only a row key
-        where = ("Codex app" if inst.is_codex else
+        where = ("Codex app" if inst.is_codex_app else "Codex in a terminal" if inst.is_codex else
                  f"pid {inst.pid}, " + ("Claude app" if inst.is_app else "tty " + (inst.tty or "?")))
         label = f"{inst.name or inst.pid} ({where})"
         log.info("focus requested for %s -> %s", label, self.collector.host.target(inst))

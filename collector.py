@@ -549,7 +549,7 @@ class Instance:
     name: str = ""
     cwd: str = ""
     kind: str = ""
-    entrypoint: str = ""             # cli, claude-desktop, or codex-desktop
+    entrypoint: str = ""             # cli, claude-desktop, codex-desktop or codex-cli
     started_at: Optional[float] = None
     status: str = "unknown"          # busy | idle | shell | waiting | dead | unknown
     status_detail: str = ""
@@ -574,7 +574,12 @@ class Instance:
 
     @property
     def is_codex(self) -> bool:
-        """Session observed through Codex Desktop lifecycle hooks."""
+        """A Codex session, observed through its lifecycle hooks."""
+        return self.entrypoint in ("codex-desktop", "codex-cli")
+
+    @property
+    def is_codex_app(self) -> bool:
+        """Running inside Codex Desktop rather than a terminal."""
         return self.entrypoint == "codex-desktop"
 
     @property
@@ -827,6 +832,8 @@ class Collector:
 
     def focus_instance(self, inst: Instance, label: str = "") -> tuple[bool, str]:
         """Bring whatever hosts this session to the front: its terminal, or its desktop app."""
+        if inst.is_codex and not inst.is_codex_app:
+            return False, "Codex does not say which terminal it runs in"
         return self.host.focus(inst, label)
 
     @staticmethod
