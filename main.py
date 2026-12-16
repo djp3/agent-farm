@@ -854,7 +854,7 @@ def fleet_working(instances: list[Instance]) -> bool:
 
 
 def window_title(instances: list[Instance]) -> str:
-    n = sum(1 for i in instances if i.alive and i.status not in ("idle", "shell"))
+    n = sum(1 for i in instances if i.alive and i.status in ("busy", "waiting"))
     return f"{WINDOW_TITLE} {CHICKEN * n}" if n else WINDOW_TITLE
 
 
