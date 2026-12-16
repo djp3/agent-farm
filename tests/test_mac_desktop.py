@@ -619,6 +619,20 @@ def test_iterm_focus_stops_when_activation_fails(monkeypatch):
     assert calls == [[mac_desktop.OPEN, "-b", mac_desktop.ITERM_BUNDLE_ID]]   # no focus after a failed activation
 
 
+def test_a_codex_session_brings_the_chatgpt_app_forward_not_an_iterm2_tab(monkeypatch, tmp_path):
+    ran = []
+    monkeypatch.setattr(mac_desktop, "CODEX_APP", tmp_path)
+    monkeypatch.setattr(mac_desktop.subprocess, "run",
+                        lambda cmd, **kw: ran.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", ""))
+    inst = collector.Instance(pid=2_000_000_001, name="orchard", entrypoint="codex-desktop")
+    assert mac_desktop.ITermHost().focus(inst, "orchard") == (True, "")
+    assert ran == [[mac_desktop.OPEN, "-a", str(tmp_path)]]
+
+    monkeypatch.setattr(mac_desktop, "CODEX_APP", tmp_path / "missing.app")
+    assert mac_desktop.ITermHost().focus(inst, "orchard") == (False, "Codex Desktop app not found")
+    assert len(ran) == 1                                 # nothing is opened when the app is not there
+
+
 def test_on_the_mac_the_collector_follows_iterm2(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     c = collector.Collector()

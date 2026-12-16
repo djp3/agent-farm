@@ -1,11 +1,11 @@
 """
-agent-farm — a Textual TUI that watches every Claude Code instance on this computer.
+agent-farm — a Textual TUI that watches Claude Code and Codex sessions on this computer.
 
 Head agents are the tree rows and their subagents / teammates nest beneath them, with the
 shells each agent is running beneath it. The left column holds the tree, the detail pane for
 the selected row, and the expiring pane (the sessions Claude Code deletes next); the usage
 column (tokens per day across every transcript, and agents at work) runs down the right.
-Keys: ↑/↓ move · enter/space fold · o bring the session forward (its terminal, or the Claude app) ·
+Keys: ↑/↓ move · enter/space fold · o bring the session forward (its terminal or desktop app) ·
 tab to the expiring pane and k to keep a session · d detail · u usage · m metric ·
 s settings · r refresh · q quit
 Instances are ordered by the Ordering chosen in Settings (see ordering.py); `--order NAME` overrides for one run.
@@ -428,14 +428,14 @@ def agent_glyphs(agents: list[Agent]) -> list[tuple[str, str]]:
     return glyphs
 
 
-APP_MARK = ("⧉", "cyan")              # the session runs inside the Claude desktop app
+APP_MARK = ("⧉", "cyan")              # the session runs inside a desktop app
 
 
 def row_glyphs(i: Instance) -> list[tuple[str, str]]:
     """What a head row shows in the strip column: the desktop-app marker, then its agents.
     Keeping the marker in that column lines it up with the tallies on every row instead of
     trailing the name."""
-    return ([APP_MARK] if i.is_app else []) + agent_glyphs(i.agents)
+    return ([APP_MARK] if i.is_app or i.is_codex else []) + agent_glyphs(i.agents)
 
 
 def strip_column_width(instances: list[Instance]) -> int:
@@ -493,7 +493,7 @@ def fleet_line(instances: list[Instance], show_text: bool,
         if n:
             t.append(HEAD_GLYPH * n, style=SESSION_LOOK[st].icon)
     if not instances:
-        t.append("no Claude instances", style="dim")
+        t.append("no agent sessions", style="dim")
     all_agents = [a for i in live for a in i.agents]
     glyphs = agent_glyphs(all_agents)
     if glyphs:
@@ -528,7 +528,7 @@ def fleet_tooltip(instances: list[Instance], ordering: Ordering, error_count: in
     archived = sum(1 for i in instances for a in i.agents if a.archived)
     shells = [s for i in live for s in i.shells]
     lines = [
-        f"{len(instances)} Claude session{'s' if len(instances) != 1 else ''}: "
+        f"{len(instances)} agent session{'s' if len(instances) != 1 else ''}: "
         f"{counts['waiting']} waiting for you, {counts['busy']} busy, {counts['idle'] + counts['shell']} idle"
         + (f" ({counts['shell']} waiting on a shell)" if counts["shell"] else "") + f", {inactive} inactive",
         "  one ■ per session, colored yellow / green / blue / gray in that order",
@@ -708,6 +708,8 @@ def detail_text(obj, now: float) -> Text:
            look_of(i).icon)
         if i.is_app:
             kv("where", "Claude desktop app  (o brings the app forward)", "cyan")
+        elif i.is_codex:
+            kv("where", "Codex Desktop session  (o brings the app forward)", "cyan")
         kv("cwd", i.cwd or "(unknown)")
         if i.git and i.git.get("error") == "no git":
             kv("git", f"git not found: {desktop.current().git_install_hint}", "yellow")
@@ -1961,7 +1963,7 @@ class AgentFarm(App):
         with Horizontal(id="body"):
             with Vertical(id="left"):                   # the tree, what expires, the selected row
                 yield Static(Text("starting…", style="dim"), id="fleet")
-                tree: Tree = AgentTree("Claude instances", id="tree", look_lookup=self._look_for_key)
+                tree: Tree = AgentTree("Agent sessions", id="tree", look_lookup=self._look_for_key)
                 tree.show_root = False
                 tree.guide_depth = GUIDE_DEPTH
                 yield tree
@@ -2673,7 +2675,10 @@ class AgentFarm(App):
         inst = self.objects.get(key)
         if not isinstance(inst, Instance):
             return
-        label = f"{inst.name or inst.pid} (pid {inst.pid}, {'Claude app' if inst.is_app else 'tty ' + (inst.tty or '?')})"
+        # a Codex session has no process of its own here, so its pid is only a row key
+        where = ("Codex app" if inst.is_codex else
+                 f"pid {inst.pid}, " + ("Claude app" if inst.is_app else "tty " + (inst.tty or "?")))
+        label = f"{inst.name or inst.pid} ({where})"
         log.info("focus requested for %s -> %s", label, self.collector.host.target(inst))
         self._focus_in_background(inst, label)
 
@@ -2683,7 +2688,9 @@ class AgentFarm(App):
         ok, why = self.collector.focus_instance(inst, label)
         if ok:
             log.info("focus succeeded for %s", label)
-            msg = "brought the Claude app forward" if inst.is_app else f"focused {inst.host_title or inst.name}"
+            msg = ("brought Codex Desktop forward" if inst.is_codex else
+                   "brought the Claude app forward" if inst.is_app else
+                   f"focused {inst.host_title or inst.name}")
             self._on_ui(self.notify, msg, timeout=2)
         else:
             log.info("focus failed for %s: %s", label, why)
@@ -2693,8 +2700,16 @@ class AgentFarm(App):
 
 if __name__ == "__main__":
     import argparse
-    ap = argparse.ArgumentParser(description=f"Monitor the Claude Code instances on {desktop.current().this_machine}.")
+    ap = argparse.ArgumentParser(description=f"Monitor agent sessions on {desktop.current().this_machine}.")
     env = os.environ
+    ap.add_argument("--codex-hook", action="store_true", help=argparse.SUPPRESS)
+    hook_action = ap.add_mutually_exclusive_group()
+    hook_action.add_argument("--install-codex-hooks", action="store_true",
+                             help="add metadata-only Codex hooks to the user hooks.json (Codex will ask you to review them)")
+    hook_action.add_argument("--remove-codex-hooks", action="store_true",
+                             help="remove only the agent-farm hooks from the user hooks.json")
+    hook_action.add_argument("--print-codex-hooks", action="store_true",
+                             help="print the Codex hook configuration for manual review and merge")
     ap.add_argument("--order", default=env.get("AGENT_FARM_ORDER") or env.get("CLAUDE_MONITOR_ORDER") or None,
                     choices=[o.name for o in ORDERINGS],
                     help="initial instance ordering for this run (default: the saved setting)")
@@ -2702,6 +2717,28 @@ if __name__ == "__main__":
                     default=(env.get("AGENT_FARM_USAGE") or env.get("CLAUDE_MONITOR_USAGE") or "") not in ("", "0", "false"),
                     help="start with the usage panel shown (default: the saved setting)")
     args = ap.parse_args()
+    if args.codex_hook:
+        from codex_status_hook import main as codex_hook_main
+        sys.exit(codex_hook_main())
+    if args.install_codex_hooks or args.remove_codex_hooks or args.print_codex_hooks:
+        from codex_status_hook import hook_config, install_config, remove_config
+        command = shlex.join([sys.executable, "--codex-hook"] if getattr(sys, "frozen", False)
+                              else [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                  "codex_status_hook.py")])
+        try:
+            if args.install_codex_hooks:
+                path = install_config(command)
+                print(f"Merged metadata-only Codex hooks into {path}.")
+                print("Review and trust the new hook definition in Codex Desktop Settings > Hooks.")
+            elif args.remove_codex_hooks:
+                path = remove_config()
+                print(f"Removed only agent-farm hooks from {path}.")
+            else:
+                import json
+                print(json.dumps(hook_config(command), indent=2))
+        except (OSError, ValueError) as exc:
+            ap.error(str(exc))
+        sys.exit(0)
     app = AgentFarm(order_name=args.order, show_usage=True if args.usage else None)
     try:
         app.run()

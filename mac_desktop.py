@@ -51,6 +51,7 @@ _debounce = Debounce()
 IT2 = "/Applications/iTerm.app/Contents/Resources/utilities/it2"
 ITERM_BUNDLE_ID = "com.googlecode.iterm2"
 CLAUDE_APP_BUNDLE_ID = "com.anthropic.claudefordesktop"
+CODEX_APP = Path("/Applications/ChatGPT.app")      # Codex Desktop is part of the ChatGPT app
 OPEN = "/usr/bin/open"
 XCODE_SELECT = "/usr/bin/xcode-select"
 APPLE_GIT = "/usr/bin/git"
@@ -505,11 +506,23 @@ def heart_words(state: str, connected_at: float, sessions: int, now: float) -> s
     return ""
 
 
+def focus_codex(label: str = "") -> tuple[bool, str]:
+    """Bring Codex Desktop to the front. Like the Claude app, it exposes no way to select a
+    particular conversation."""
+    if not CODEX_APP.exists():
+        return False, "Codex Desktop app not found"
+    try:
+        r = subprocess.run([OPEN, "-a", str(CODEX_APP)], capture_output=True, text=True, timeout=5)
+    except Exception as e:
+        return False, repr(e)
+    return (True, "") if r.returncode == 0 else (False, (r.stderr or "open failed")[:300])
+
+
 # --------------------------------------------------------------------------- #
 # The Mac's side of desktop.py
 # --------------------------------------------------------------------------- #
 class ITermHost(SessionHost):
-    """Sessions in iTerm2 tabs, found through the tab map, and sessions in the Claude app."""
+    """Sessions in iTerm2 tabs, found through the tab map, and sessions in the Claude and Codex apps."""
 
     def __init__(self):
         self.map = ITerm2Map()
@@ -528,6 +541,8 @@ class ITermHost(SessionHost):
         return f"iTerm session {inst.host_session!r} title {inst.host_title!r}"
 
     def focus(self, inst, label: str = "") -> tuple[bool, str]:
+        if inst.is_codex:
+            return focus_codex(label)
         if inst.is_app:
             return self.map.focus_app(label)
         return self.map.focus(inst.host_session, label)

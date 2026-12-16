@@ -10,7 +10,7 @@ from PyInstaller.utils.hooks import collect_all
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 
-datas, binaries, hiddenimports = [], [], []
+datas, binaries, hiddenimports = [], [], ["codex_sessions", "codex_status_hook"]
 for pkg in ("textual", "rich"):          # both ship data files / lazily imported modules
     d, b, h = collect_all(pkg)
     datas += d

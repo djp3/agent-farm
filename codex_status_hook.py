@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Record only Codex lifecycle metadata for agent-farm; never steer the session."""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+EVENTS_FILE = Path(os.environ.get("AGENT_FARM_CODEX_EVENTS_FILE") or
+                   Path.home() / "Library" / "Application Support" / "agent-farm" / "codex-events.jsonl")
+ALLOWED = {"SessionStart", "UserPromptSubmit", "PreModelRequest", "PermissionRequest",
+           "PostToolUse", "Stop", "Interrupt", "SessionEnd"}
+MAX_INPUT_BYTES = 64 * 1024
+HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreModelRequest", "PermissionRequest",
+               "PostToolUse", "Stop", "Interrupt", "SessionEnd")
+HOOK_MARKER = "Reporting Codex session state to agent-farm"
+
+
+def record(event: object, path: Path = EVENTS_FILE) -> bool:
+    if not isinstance(event, dict):
+        return False
+    name = event.get("hook_event_name")
+    session_id = event.get("session_id")
+    if name not in ALLOWED or not isinstance(session_id, str) or not session_id:
+        return False
+    turn_id = event.get("turn_id")
+    source = event.get("source")
+    row = {
+        "session_id": session_id,
+        "turn_id": turn_id if isinstance(turn_id, str) else None,
+        "event": name,
+        "source": source if name == "SessionStart" and isinstance(source, str) else None,
+        "received_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.write(fd, (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"))
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    return True
+
+
+def _is_agent_farm_handler(handler: object) -> bool:
+    if not isinstance(handler, dict):
+        return False
+    if handler.get("statusMessage") == HOOK_MARKER:
+        return True
+    command = handler.get("command")
+    return (isinstance(command, str) and "codex-hook-pilot" in command
+            and "codex_status_hook.py" in command)
+
+
+def install_config(command: str, config_path: Path | None = None) -> Path:
+    """Merge the agent-farm hooks into Codex's user hooks file without replacing other hooks."""
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    config_path = config_path or codex_home / "hooks.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        config = json.loads(config_path.read_text()) if config_path.exists() else {}
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read existing Codex hooks file: {exc.__class__.__name__}") from exc
+    if not isinstance(config, dict):
+        raise ValueError("existing Codex hooks file must contain a JSON object")
+    hooks = config.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise ValueError("existing Codex hooks field must contain a JSON object")
+    for event in HOOK_EVENTS:
+        groups = hooks.setdefault(event, [])
+        if not isinstance(groups, list):
+            raise ValueError(f"existing {event} hooks must be a JSON array")
+        kept_groups = []
+        for group in groups:
+            if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+                kept_groups.append(group)
+                continue
+            handlers = [h for h in group["hooks"] if not _is_agent_farm_handler(h)]
+            if handlers:
+                kept_groups.append({**group, "hooks": handlers})
+        kept_groups.append({"hooks": [{"type": "command", "command": command,
+                                       "timeout": 2, "statusMessage": HOOK_MARKER}]})
+        hooks[event] = kept_groups
+    _write_config(config_path, config)
+    return config_path
+
+
+def remove_config(config_path: Path | None = None) -> Path:
+    """Remove only handlers previously marked as agent-farm hooks."""
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    config_path = config_path or codex_home / "hooks.json"
+    try:
+        config = json.loads(config_path.read_text())
+    except FileNotFoundError:
+        return config_path
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read existing Codex hooks file: {exc.__class__.__name__}") from exc
+    if not isinstance(config, dict) or not isinstance(config.get("hooks", {}), dict):
+        raise ValueError("existing Codex hooks file must contain a JSON object")
+    hooks = config.get("hooks", {})
+    for event in HOOK_EVENTS:
+        groups = hooks.get(event)
+        if not isinstance(groups, list):
+            continue
+        kept_groups = []
+        for group in groups:
+            if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+                kept_groups.append(group)
+                continue
+            handlers = [h for h in group["hooks"] if not _is_agent_farm_handler(h)]
+            if handlers:
+                kept_groups.append({**group, "hooks": handlers})
+        if kept_groups:
+            hooks[event] = kept_groups
+        else:
+            hooks.pop(event, None)
+    if not hooks:
+        config.pop("hooks", None)
+    _write_config(config_path, config)
+    return config_path
+
+
+def _write_config(config_path: Path, config: dict) -> None:
+    content = (json.dumps(config, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    fd, temp_name = tempfile.mkstemp(prefix=".hooks.json.", dir=config_path.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_name, config_path)
+    except Exception:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+
+
+def hook_config(command: str) -> dict:
+    """Config snippet for manual review/merge, when the user does not install from CLI."""
+    return {
+        "description": "Agent-farm Codex session status hook (metadata only)",
+        "hooks": {event: [{"hooks": [{"type": "command", "command": command,
+                                      "timeout": 2, "statusMessage": HOOK_MARKER}]}]
+                  for event in HOOK_EVENTS},
+    }
+
+
+def main() -> int:
+    try:
+        raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
+        if len(raw) > MAX_INPUT_BYTES:
+            return 0
+        record(json.loads(raw))
+    except Exception:
+        # A monitoring hook must not interrupt or block the user's Codex session.
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

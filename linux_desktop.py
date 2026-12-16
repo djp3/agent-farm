@@ -295,6 +295,8 @@ class X11Host(SessionHost):
         return f"terminal tty {inst.tty!r} session name {inst.name!r}"
 
     def focus(self, inst, label: str = "") -> tuple[bool, str]:
+        if inst.is_codex:
+            return False, "Codex Desktop focus is unavailable on Linux"
         if inst.is_app:
             return False, "Claude Desktop focus is unavailable on Linux"
         return focus_session(inst.pid, inst.tty, label, inst.started_at, inst.name or "")

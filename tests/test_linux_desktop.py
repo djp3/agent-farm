@@ -405,6 +405,12 @@ def test_focus_does_not_claim_success_until_the_window_is_active(monkeypatch):
 
 
 # ---- the collector on Linux ---------------------------------------------------------------- #
+def test_a_codex_session_is_refused_rather_than_looked_up_by_its_made_up_pid(monkeypatch):
+    monkeypatch.setattr(linux_desktop, "focus_session", lambda *a: pytest.fail("looked for a terminal window"))
+    inst = collector.Instance(pid=2_000_000_001, name="orchard", entrypoint="codex-desktop")
+    assert linux_desktop.X11Host().focus(inst) == (False, "Codex Desktop focus is unavailable on Linux")
+
+
 def test_on_linux_the_collector_uses_linux_tools_and_never_iterm2(monkeypatch):
     """On Linux the collector's host is X11Host: starting it follows nothing in the background,
     and no tab map is asked about a tty. git comes from PATH."""
