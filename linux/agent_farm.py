@@ -33,6 +33,7 @@ except (ImportError, ValueError) as exc:
 
 CORE_PATH = "/usr/lib/agent-farm/core/agent-farm-core"
 VERSION_PATH = "/usr/lib/agent-farm/VERSION"
+KILL_AFTER_S = 5        # what a monitor asked to stop gets, as supervisor.py gives it
 
 
 def _read_version() -> str:
@@ -149,7 +150,20 @@ def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
+        status.set_text("Stopping monitor…")
+        GLib.timeout_add_seconds(KILL_AFTER_S, kill_child, pid)
         return True
+
+    def kill_child(pid) -> bool:
+        """It can wait on a slow network or disk for minutes before it exits."""
+        if window._agent_farm_pid == pid:           # not reaped yet, so the pid is still its own
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            if window._agent_farm_closing:
+                app.quit()
+        return GLib.SOURCE_REMOVE
 
     restart.connect("clicked", lambda *_: stop_child(restart=True) if window._agent_farm_pid else spawn())
     terminal.connect("child-exited", child_exited)
