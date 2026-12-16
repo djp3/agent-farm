@@ -4,20 +4,24 @@ agent-farm can show Codex Desktop conversations beside Claude Code sessions. Cod
 opt-in: a local Codex hook records lifecycle metadata, and agent-farm uses the official local
 Codex app-server interface to look up the title and working folder for that exact session ID.
 
-This guide covers the macOS agent-farm app and source checkout. It does not configure Codex to
-run tasks or change how a Codex session works. The hook only reports lifecycle events to the
+This guide covers the agent-farm app on macOS and Linux, and a source checkout. It does not
+configure Codex to run tasks or change how a Codex session works. The hook only reports lifecycle events to the
 local agent-farm process.
 
 ## Requirements
 
 - Codex Desktop with hooks enabled and a Codex app-server executable available to agent-farm.
-  agent-farm uses the Codex app bundled with ChatGPT when available, then falls back to `codex`
-  on `PATH`.
+  agent-farm uses the one inside the ChatGPT app when available, then a command-line `codex` in
+  `/opt/homebrew/bin` (macOS), `/usr/local/bin` or `/usr/bin` (Linux). It does not search `PATH`.
 - agent-farm installed, or a source checkout with its Python environment set up. See
   [Running from source](../README.md#running-from-source).
-- To share sessions with teammates, agent-grange must be running on this Mac, reporting must be
+- To share sessions with teammates, agent-grange must be running on this computer, reporting must be
   enabled in agent-farm, a GitHub owner must be available, and an enabled name pattern must match
   the Codex session title. Local Codex status works without team reporting.
+
+Codex's hooks belong to the user, not to one app, so sessions of the command-line `codex` are listed
+too. They are marked as running in a terminal, and `o` cannot bring them forward: Codex does not say
+which terminal that is.
 
 ## Install the hooks
 
@@ -35,7 +39,7 @@ From the agent-farm checkout, after setting up its virtual environment:
 
 ### From the packaged app
 
-If the app is installed in `/Applications`, run:
+On macOS, if the app is installed in `/Applications`, run:
 
 ```sh
 "/Applications/agent-farm.app/Contents/Resources/agent-farm-core/agent-farm-core" \
@@ -43,6 +47,12 @@ If the app is installed in `/Applications`, run:
 ```
 
 If you installed the app elsewhere, change the path to its `agent-farm-core` executable.
+
+On Linux, with the `.deb` installed, run:
+
+```sh
+/usr/lib/agent-farm/core/agent-farm-core --install-codex-hooks
+```
 
 ### Review and trust
 
@@ -76,15 +86,16 @@ the recommended option.
 ## What the hooks record
 
 Codex passes JSON to hook commands on standard input. That input can contain prompt and tool
-fields, but agent-farm stores only these fields in
-`~/Library/Application Support/agent-farm/codex-events.jsonl`:
+fields, but agent-farm stores only these fields in `codex-events.jsonl`, in
+`~/Library/Application Support/agent-farm` on macOS and `$XDG_CONFIG_HOME/agent-farm` (default
+`~/.config/agent-farm`) on Linux:
 
 - the exact Codex session ID;
-- the turn ID, when present;
+- the turn ID, when present, and the subagent's ID when the event is a subagent's;
 - the hook event name and local receipt time;
 - the session source on `SessionStart` only.
 
-A new event file is created with owner-only permissions; the hook does not change permissions on
+The file is trimmed to its most recent 2 MB when it passes 4 MB. A new event file is created with owner-only permissions; the hook does not change permissions on
 an existing file. It does not store prompt text, tool arguments, working-folder paths, or transcript
 content. agent-farm asks the local app-server
 for the title and working folder of the exact observed session ID; it does not request turns or
@@ -98,10 +109,11 @@ transcript items. The working folder is local metadata and is not sent to agent-
 | `PermissionRequest` | `waiting` |
 | `Stop`, `Interrupt` | `idle` |
 | `SessionEnd` | `dead` |
-| `SessionStart` | Does not establish a state; the session remains `unknown` until another event |
+| `SessionStart` | Does not establish a state; the session remains `unknown` until another event. After Codex compacts a conversation, the state stays what it was |
 
 A busy state becomes `unknown` after 15 minutes without another event. Waiting remains until
-another event or 30 minutes pass. Missing, invalid, expired, or unresolved state is `unknown`
+Codex goes on (its next model request, or the end of the turn) or 30 minutes pass: another tool
+finishing meanwhile does not mean that yours was approved. Missing, invalid, expired, or unresolved state is `unknown`
 locally and is not shared.
 
 `SessionEnd` means the Codex main-thread session ended. Codex can send it when a conversation is
@@ -110,6 +122,8 @@ connected client. Leaving a conversation or unsubscribing does not end it immedi
 mean the pull request or coding task is complete. After a session resumes, agent-farm keeps it
 local as `unknown` until a later event establishes a reliable state.
 See the official [SessionEnd event documentation](https://developers.openai.com/codex/hooks#sessionend).
+
+A session leaves the list 10 minutes after it ended, or after a day without any event.
 
 ## Share a session with the team
 
@@ -130,8 +144,8 @@ No code change to agent-grange, agent-frolic, or agent-grange-viz is needed for 
 
 - Create a Codex Desktop session and submit a prompt. It should appear locally with its Codex
   title and `busy` state. When the turn stops, it should become `idle`.
-- If you request an approval, it should show `waiting` until another event arrives or the
-  30-minute limit is reached.
+- If you request an approval, it should show `waiting` until you answer it and its tool is done, or
+  the 30-minute limit is reached.
 - Confirm that a session with an enabled matching title pattern appears in agent-grange with
   your owner, the session title, and the current state.
 - End or archive a test session to observe `dead`. Resume it and confirm that it remains
@@ -144,14 +158,19 @@ No code change to agent-grange, agent-frolic, or agent-grange-viz is needed for 
   event merely because hooks were installed.
 - **The session is `unknown`:** agent-farm could not establish a reliable state or resolve a
   title for the observed session ID. It remains local until a later event and successful metadata
-  lookup are available. Confirm that the bundled Codex executable or `codex` on `PATH` can run.
+  lookup are available. Confirm that the ChatGPT app is installed, or a command-line `codex` in
+  one of the folders under [Requirements](#requirements).
 - **The session is local but absent from the team:** enable **Report to agent-grange**, confirm
   an enabled pattern matches the title, make sure an owner login is set, and check that
   agent-grange is running. Unknown states are always excluded from sharing.
 - **Remove the integration:** run the matching source or app command with
   `--remove-codex-hooks`. It removes only agent-farm's marked handlers and keeps other hooks.
-  To also remove the local event history, delete
-  `~/Library/Application Support/agent-farm/codex-events.jsonl` after removing the hooks.
+  To also remove the local event history, delete `codex-events.jsonl` (see
+  [What the hooks record](#what-the-hooks-record)) after removing the hooks.
+
+- **`o` does not bring ChatGPT forward on Linux:** it needs an X11 session, `wmctrl` and `xprop`,
+  and a ChatGPT window that is open. It finds the app where OpenAI's package installs it,
+  `/usr/lib/chatgpt`.
 
 ## Official Codex documentation
 

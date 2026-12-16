@@ -549,7 +549,7 @@ class Instance:
     name: str = ""
     cwd: str = ""
     kind: str = ""
-    entrypoint: str = ""             # cli, claude-desktop, or codex-desktop
+    entrypoint: str = ""             # cli, claude-desktop, codex-desktop or codex-cli
     started_at: Optional[float] = None
     status: str = "unknown"          # busy | idle | shell | waiting | dead | unknown
     status_detail: str = ""
@@ -574,7 +574,12 @@ class Instance:
 
     @property
     def is_codex(self) -> bool:
-        """Session observed through Codex Desktop lifecycle hooks."""
+        """A Codex session, observed through its lifecycle hooks."""
+        return self.entrypoint in ("codex-desktop", "codex-cli")
+
+    @property
+    def is_codex_app(self) -> bool:
+        """Running inside Codex Desktop rather than a terminal."""
         return self.entrypoint == "codex-desktop"
 
     @property
@@ -818,14 +823,21 @@ class Collector:
         # the documented app-server. Keep this additive: Claude collection stays intact.
         try:
             from codex_sessions import snapshot as codex_snapshot
-            out.extend(codex_snapshot())
+            codex = codex_snapshot()
+            for inst in codex:
+                if inst.alive and inst.cwd:
+                    inst.git = git_info(inst.cwd)
+            out.extend(codex)
         except Exception:
-            log.exception("Codex metadata collection failed")
+            if _debounce.ok("codex"):           # this runs every second
+                log.exception("Codex metadata collection failed")
         out.sort(key=lambda i: (not i.alive, i.started_at or 0))
         return out
 
     def focus_instance(self, inst: Instance, label: str = "") -> tuple[bool, str]:
         """Bring whatever hosts this session to the front: its terminal, or its desktop app."""
+        if inst.is_codex and not inst.is_codex_app:
+            return False, "Codex does not say which terminal it runs in"
         return self.host.focus(inst, label)
 
     @staticmethod
@@ -974,6 +986,8 @@ STATUS_GLYPH = {
 if __name__ == "__main__":
     c = Collector()
     c.host.refresh_once()            # the app follows the host on a thread; the dump is one-shot
+    import codex_sessions
+    codex_sessions.refresh_once()    # and looks up Codex's titles on another
     for inst in c.snapshot():
         print(f"{STATUS_GLYPH.get(inst.status, '?')} [{inst.pid}] {inst.name or '(unnamed)'}  "
               f"{inst.project}{'@' + inst.branch if inst.branch else ''}  {inst.status} {fmt_age(inst.status_since)}  "

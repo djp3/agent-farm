@@ -3,15 +3,15 @@
 The monitor is the same everywhere: it reads what Claude Code writes and draws the tree, the
 usage and the limits from it. What differs between the Mac and Linux is here, in two parts:
 
-  Desktop      the computer: where the packaged app keeps its files, which git to run, where
-               Claude Code keeps its sign-in, and what to call things in the window
-  SessionHost  what the sessions run in (a terminal, or the Claude app), for one collector:
+  Desktop      the computer: where the packaged app keeps its files, which git and which codex
+               to run, where Claude Code keeps its sign-in, and what to call things in the window
+  SessionHost  what the sessions run in (a terminal, or the Claude or ChatGPT app), for one collector:
                which tab or window holds a session, and bringing it forward (the o key)
 
 with one implementation of each per platform:
 
-  mac_desktop    iTerm2 and the Claude app, the Keychain, ~/Library, Homebrew's or Apple's git
-  linux_desktop  X11 terminal windows, Claude Code's credentials file, the XDG folders, git on PATH
+  mac_desktop    iTerm2, the Claude and ChatGPT apps, the Keychain, ~/Library, Homebrew's or Apple's git
+  linux_desktop  X11 windows, Claude Code's credentials file, the XDG folders, git on PATH
 
 Shared code asks current() and never looks at sys.platform itself. A platform module imports
 nothing of agent-farm's but this module and helpers.py (see there for why). Another platform
@@ -102,6 +102,11 @@ class Desktop(ABC):
     @abstractmethod
     def find_git(self) -> str:
         """The git to run, or "" when there is no usable one."""
+
+    def codex_executable(self) -> str:
+        """The codex to ask for a Codex session's title and folder: the ChatGPT app's own, else
+        the command-line tool's, or "" when there is none."""
+        return ""
 
     def read_sign_in(self) -> tuple[str | None, str]:
         """Claude Code's sign-in from the system's own store, filed the way Claude Code files

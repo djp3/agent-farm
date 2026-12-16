@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 
+import psutil
 import pytest
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="GTK/VTE host tests require Linux")
@@ -84,3 +85,43 @@ def test_linux_host_reports_missing_gi_dependency(tmp_path):
     assert run.returncode != 0
     assert "GTK/VTE dependencies are missing" in run.stderr
     assert "Traceback" not in run.stderr
+
+
+@pytest.mark.parametrize("core, at_least", [
+    ("trap '' TERM; while :; do sleep 0.2; done", 1),     # does not stop when asked to
+    ("while :; do sleep 0.2; done", 0),
+])
+def test_closing_the_window_does_not_wait_for_ever_on_the_monitor(tmp_path, core, at_least):
+    fake = tmp_path / "fake-core"
+    fake.write_text(f"#!/bin/sh\necho $$ > {tmp_path}/pid\n{core}\n")
+    fake.chmod(0o755)
+    code = f"""
+import importlib.util, time
+spec = importlib.util.spec_from_file_location("host", {HOST!r})
+host = importlib.util.module_from_spec(spec); spec.loader.exec_module(host)
+host.KILL_AFTER_S = 1
+made, closed = host.create_window, []
+def create_window(*args):
+    window = made(*args)
+    host.GLib.timeout_add(700, lambda: (closed.append(time.monotonic()), window.close())[1])
+    return window
+host.create_window = create_window
+host.main(["--smoke-test", "--core", {str(fake)!r}])
+print("closed after", time.monotonic() - closed[0])
+"""
+    run = subprocess.run(["xvfb-run", "-a", "/usr/bin/python3", "-c", code], capture_output=True, text=True,
+                         env={**os.environ, "GDK_BACKEND": "x11"}, timeout=20)
+    took = float(run.stdout.rsplit("closed after", 1)[1])
+    assert at_least * 0.9 <= took < 4, run.stderr
+    assert _has_ended(int((tmp_path / "pid").read_text()))
+
+
+def _has_ended(pid) -> bool:
+    """Gone, or a zombie: killed, with its parent gone, until init gets round to it."""
+    try:
+        psutil.Process(pid).wait(3)
+        return True
+    except psutil.TimeoutExpired:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True

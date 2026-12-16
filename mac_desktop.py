@@ -52,6 +52,8 @@ IT2 = "/Applications/iTerm.app/Contents/Resources/utilities/it2"
 ITERM_BUNDLE_ID = "com.googlecode.iterm2"
 CLAUDE_APP_BUNDLE_ID = "com.anthropic.claudefordesktop"
 CODEX_APP = Path("/Applications/ChatGPT.app")      # Codex Desktop is part of the ChatGPT app
+CODEX_IN_APP = "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+CODEX_CLI_CANDIDATES = ("/opt/homebrew/bin/codex", "/usr/local/bin/codex")   # Apple silicon, Intel
 OPEN = "/usr/bin/open"
 XCODE_SELECT = "/usr/bin/xcode-select"
 APPLE_GIT = "/usr/bin/git"
@@ -506,13 +508,25 @@ def heart_words(state: str, connected_at: float, sessions: int, now: float) -> s
     return ""
 
 
+def _codex_apps() -> list[Path]:
+    """Where the ChatGPT app can be: installed for everyone, then for this user."""
+    return [CODEX_APP, Path.home() / "Applications" / CODEX_APP.name]
+
+
+def find_codex() -> str:
+    """The codex inside the ChatGPT app, else the command-line tool's, else ''."""
+    candidates = [str(app / CODEX_IN_APP) for app in _codex_apps()] + list(CODEX_CLI_CANDIDATES)
+    return next((c for c in candidates if os.path.isfile(c) and os.access(c, os.X_OK)), "")
+
+
 def focus_codex(label: str = "") -> tuple[bool, str]:
     """Bring Codex Desktop to the front. Like the Claude app, it exposes no way to select a
     particular conversation."""
-    if not CODEX_APP.exists():
+    app = next((app for app in _codex_apps() if app.exists()), None)
+    if app is None:
         return False, "Codex Desktop app not found"
     try:
-        r = subprocess.run([OPEN, "-a", str(CODEX_APP)], capture_output=True, text=True, timeout=5)
+        r = subprocess.run([OPEN, "-a", str(app)], capture_output=True, text=True, timeout=5)
     except Exception as e:
         return False, repr(e)
     return (True, "") if r.returncode == 0 else (False, (r.stderr or "open failed")[:300])
@@ -541,7 +555,7 @@ class ITermHost(SessionHost):
         return f"iTerm session {inst.host_session!r} title {inst.host_title!r}"
 
     def focus(self, inst, label: str = "") -> tuple[bool, str]:
-        if inst.is_codex:
+        if inst.is_codex_app:
             return focus_codex(label)
         if inst.is_app:
             return self.map.focus_app(label)
@@ -583,6 +597,9 @@ class MacDesktop(Desktop):
 
     def find_git(self) -> str:
         return find_git()
+
+    def codex_executable(self) -> str:
+        return find_codex()
 
     def read_sign_in(self) -> tuple[str | None, str]:
         return read_keychain(keychain_service(), keychain_account())

@@ -13,7 +13,7 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 |------|------|
 | `main.py` | the Textual app: tree, detail pane, expiring pane, fleet line, usage panel, settings screen |
 | `collector.py` | the passive data layer: registry, transcripts, subagents, the shells under each session, and git; which tab or window holds a session comes from the platform's session host; `python collector.py` prints a one-shot dump |
-| `codex_sessions.py`, `codex_status_hook.py` | metadata-only Codex lifecycle hook recorder and the app-server client that resolves exact observed session IDs to titles and working folders; never requests turns or transcript items |
+| `codex_sessions.py`, `codex_status_hook.py` | metadata-only Codex lifecycle hook recorder and the app-server client that resolves exact observed session IDs to titles and working folders; never requests turns or transcript items. Shared by every platform: which `codex` to run comes from `desktop.py`, and where the events are kept from `apppaths.codex_events_file()` |
 | `desktop.py` | the platform interface: `Desktop` (where the packaged app keeps its files, which git, where Claude Code keeps its sign-in, the window's wording) and `SessionHost` (what sessions run in, and bringing one forward); `current()` picks this computer's. See [Platforms](#platforms) |
 | `mac_desktop.py` | the Mac's side: the iTerm2 tab map over one Python API connection that follows iTerm2's layout announcements (`it2` only as a focus fallback), the Claude app, the Keychain, `~/Library`, Homebrew's or Apple's git |
 | `linux_desktop.py` | Linux's side: best-effort X11 window focus (`wmctrl`, `xprop`), the credentials file, the XDG folders, git (apt's, then `/usr/local`'s) |
@@ -56,9 +56,13 @@ Codex sessions are opt-in. See the public [Codex session sharing guide](docs/cod
 for installation, hook trust, event states, privacy, verification, and removal. From a checkout,
 `.venv/bin/python main.py --install-codex-hooks` merges marked metadata-only handlers into the
 user `hooks.json`; `--print-codex-hooks` generates the installation-specific configuration and
-`--remove-codex-hooks` removes only agent-farm's handlers. The hook stores session ID, turn ID,
+`--remove-codex-hooks` removes only agent-farm's handlers. The hook stores session, turn and subagent ID,
 event, receipt time, and `SessionStart` source; app-server requests only `thread/read` metadata
-for observed IDs.
+for observed IDs. The installed command names the events file, so from a checkout the hook, which
+Codex waits for on every event, loads nothing of agent-farm's; in the packaged app it is the core
+itself with `--codex-hook`, which `main.py` handles before its other imports. The events file is in the packaged app's settings folder
+even from a checkout, since Codex has one set of hooks per user; `AGENT_FARM_CODEX_EVENTS_FILE`
+overrides it.
 
 The supervisor ignores `.venv`, `build`, `dist`, `.build` and `.sparkle-tools`, so building
 the app does not restart the monitor you are looking at. It restarts the child only; edits
@@ -74,7 +78,8 @@ The monitor is one Python program on every platform. What differs between them s
 `desktop.py`, and no other module looks at `sys.platform` (a test holds every module to that):
 
 - `Desktop`, the computer: where the packaged app keeps its logs and settings, which git to run
-  and how to get one, where Claude Code keeps its sign-in (`read_sign_in`), the system's curl,
+  and how to get one, which codex to ask about Codex sessions (`codex_executable`), where Claude
+  Code keeps its sign-in (`read_sign_in`), the system's curl,
   and the words the window uses for these ("this Mac", the Keychain, where the log folder opens).
 - `SessionHost`, what the sessions run in, one per collector: which tab or window holds a
   session (`locate`), bringing it forward (`focus`, the o key), whether that can work here
@@ -103,6 +108,8 @@ and Linux, and would move behind the interface then:
 - `grange._time_limit` bounds a slow pattern with `SIGALRM`
 - `main.AgentFarm.on_mount` quits on `SIGHUP` as well as `SIGTERM`
 - `grange` reads gh's login from `~/.config/gh` (`GH_CONFIG_DIR` overrides it)
+- `codex_status_hook.record` and `codex_sessions` lock the events file with `fcntl`, and the
+  latter waits on the app-server's pipe with `select`
 
 ## Linux development
 

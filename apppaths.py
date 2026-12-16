@@ -32,6 +32,13 @@ def data_dir() -> Path:
     return CODE_DIR
 
 
+def codex_events_file() -> Path:
+    """Where the Codex hook records events and codex_sessions reads them. Codex has one set of
+    hooks per user, so a checkout shares the packaged app's file rather than keep its own."""
+    chosen = os.environ.get("AGENT_FARM_CODEX_EVENTS_FILE")
+    return Path(chosen) if chosen else desktop.current().app_data_dir(APP_NAME) / "codex-events.jsonl"
+
+
 def app_version() -> str:
     """The release number without a leading v, or "" if unknown. The Mac app passes its
     bundle version in AGENT_FARM_VERSION; a run from a checkout reads the VERSION file."""

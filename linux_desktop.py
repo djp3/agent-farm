@@ -1,13 +1,15 @@
-"""Linux: X11 terminal windows, Claude Code's credentials file, the XDG folders, git.
+"""Linux: X11 windows, Claude Code's credentials file, the XDG folders, git, codex.
 
 LinuxDesktop and X11Host are Linux's side of desktop.py. A session is brought forward by
 finding the X11 window of the terminal it runs in (wmctrl and xprop) and activating it; that is
 best-effort, and unavailable on Wayland. Claude Code on Linux keeps its sign-in only in its
-credentials file, so there is no store to look in first.
+credentials file, so there is no store to look in first. A Codex session has no terminal: the
+ChatGPT app's window is found by the program that owns it.
 
 Helper programs are run by absolute path, so nothing is resolved through a PATH entry that a
 user-level process could write to (Ubuntu's ~/.profile puts ~/.local/bin first). git is looked
-for where apt puts it, then where a build from source does; both are writable only by root.
+for where apt puts it, then where a build from source does; both are writable only by root. So
+are the places codex is looked for: the ChatGPT package's own, then a system-wide install's.
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import time
 import unicodedata
 from pathlib import Path
@@ -29,6 +32,24 @@ PS = "/bin/ps"                       # as collector.PS; on merged-/usr systems i
 WMCTRL = "/usr/bin/wmctrl"           # the wmctrl package
 XPROP = "/usr/bin/xprop"             # x11-utils
 GIT_CANDIDATES = ("/usr/bin/git", "/usr/local/bin/git")
+CHATGPT_APP = "/usr/lib/chatgpt/ChatGPT"       # the chatgpt package; Codex Desktop is part of it
+CODEX_CANDIDATES = ("/usr/lib/chatgpt/resources/codex", "/usr/local/bin/codex", "/usr/bin/codex")
+
+
+def _use_system_libraries() -> None:
+    """PyInstaller's Linux bootloader puts the packaged app's own libraries on LD_LIBRARY_PATH,
+    and every program started from here would load those: the system's curl with the OpenSSL of
+    the day the package was built. Give them back the path from before. This process is not
+    affected, since the loader read the variable when it started."""
+    if getattr(sys, "frozen", False) and "LD_LIBRARY_PATH" in os.environ:
+        before = os.environ.pop("LD_LIBRARY_PATH_ORIG", None)
+        if before is None:
+            del os.environ["LD_LIBRARY_PATH"]
+        else:
+            os.environ["LD_LIBRARY_PATH"] = before
+
+
+_use_system_libraries()              # while loading: before anything here or elsewhere starts a program
 
 
 def _xdg_dir(variable: str, default: str, app: str) -> Path:
@@ -48,6 +69,11 @@ def _installed(path: str) -> bool:
 def find_git() -> str:
     """apt's git, else one built from source into /usr/local, else ''."""
     return next((git for git in GIT_CANDIDATES if _installed(git)), "")
+
+
+def find_codex() -> str:
+    """The codex inside the ChatGPT app, else one installed for the whole system, else ''."""
+    return next((codex for codex in CODEX_CANDIDATES if _installed(codex)), "")
 
 
 def focus_available() -> tuple[bool, str]:
@@ -102,6 +128,7 @@ def _window_list() -> list[tuple[str, int, str]]:
     try:
         result = subprocess.run(
             [WMCTRL, "-lp"], capture_output=True, text=True, timeout=3, check=False,
+            errors="replace",               # a title can be cut in the middle of a character
         )
     except (OSError, subprocess.SubprocessError) as exc:
         log.info("listing X11 windows failed: %s", exc)
@@ -173,33 +200,16 @@ def _title_matches_session_name(title: str, session_name: str) -> bool:
 
 
 def _matching_windows_by_session_name(session_name: str) -> list[str]:
-    """Find GNOME Terminal windows with the exact Claude session title."""
+    """Find windows with the exact Claude session title, whoever owns them."""
     if not session_name:
         log.info("focus title lookup: session name is empty")
         return []
     windows = _window_list()
-    title_candidates = [
-        window for window in windows
-        if _title_matches_session_name(window[2], session_name)
-    ]
-    if not title_candidates:
+    matches = [window_id for window_id, _pid, title in windows if _title_matches_session_name(title, session_name)]
+    if not matches:
         log.info(
             "focus title lookup for %r: no matching title among %d windows",
             session_name, len(windows),
-        )
-        return []
-    matches = []
-    for window_id, window_pid, _title in title_candidates:
-        try:
-            executable = psutil.Process(window_pid).exe()
-        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-            continue
-        if os.path.basename(executable) == "gnome-terminal-server":
-            matches.append(window_id)
-    if not matches:
-        log.info(
-            "focus title lookup for %r: %d title candidates, none owned by GNOME Terminal",
-            session_name, len(title_candidates),
         )
     return matches
 
@@ -207,19 +217,17 @@ def _matching_windows_by_session_name(session_name: str) -> list[str]:
 def _focus_windows(pid: int, session_name: str = "") -> list[str]:
     """The session's window, chosen only among windows its own ancestors own. One terminal
     process can own many windows (GNOME Terminal's server owns all of its), so a title then
-    narrows them: the session's folder, or the session's name. A title alone never picks a
-    window: another session can carry the same name."""
+    narrows them: the session's name, which Claude Code gives its window, else the session's
+    folder. The name goes first, since a shell left idle in the same folder is titled with the
+    folder. A title alone never picks a window: another session can carry the same name."""
     owned = _matching_windows(pid)
     if len(owned) <= 1:
         return owned
-    by_cwd = _matching_windows_by_cwd(pid)
-    if len(by_cwd) == 1:
-        return by_cwd
     if session_name:
         by_name = [w for w in _matching_windows_by_session_name(session_name) if w in owned]
         if by_name:
             return by_name
-    return by_cwd or owned
+    return _matching_windows_by_cwd(pid) or owned
 
 
 def focus_session(
@@ -256,15 +264,40 @@ def focus_session(
     except Exception as exc:
         log.info("focus %s: could not revalidate session window: %s", label, exc)
         return False, "could not revalidate this session's terminal window"
-    command = [WMCTRL, "-ia", windows[0]]
+    return _activate(windows[0], label, "the terminal")
+
+
+def _executable(pid: int) -> str:
+    try:
+        return psutil.Process(pid).exe()
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+        return ""
+
+
+def focus_codex(label: str = "") -> tuple[bool, str]:
+    """Bring the ChatGPT app's window forward: the window whose process is that program, whatever
+    its title. Like the Claude app, it exposes no way to select a particular conversation, so
+    with several windows open any of them will do."""
+    available, reason = focus_available()
+    if not available:
+        return False, reason
+    windows = [window for window, pid, _title in _window_list() if _executable(pid) == CHATGPT_APP]
+    if not windows:
+        return False, "ChatGPT has no window open"
+    return _activate(windows[0], label, "ChatGPT")
+
+
+def _activate(window: str, label: str, whose: str) -> tuple[bool, str]:
+    """Ask the window manager for this window, and wait until it says the window is active."""
+    command = [WMCTRL, "-ia", window]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=3, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         log.info("focus %s: %s failed: %s", label, command[0], exc)
-        return False, "could not activate the terminal window"
+        return False, f"could not activate {whose}'s window"
     if result.returncode:
         log.info("focus %s: wmctrl exited %d: %s", label, result.returncode, result.stderr[:300])
-        return False, "the window manager could not activate the terminal"
+        return False, f"the window manager could not activate {whose}"
     deadline = time.monotonic() + 3.0
     while True:
         try:
@@ -276,8 +309,8 @@ def focus_session(
             active = None
         if active and active.returncode == 0:
             match = re.search(r"window id # (0x[0-9a-fA-F]+)", active.stdout)
-            if match and _same_window(match.group(1), windows[0]):
-                log.info("focus %s: activated window %s", label, windows[0])
+            if match and _same_window(match.group(1), window):
+                log.info("focus %s: activated window %s", label, window)
                 return True, ""
         if time.monotonic() >= deadline:
             return False, "the window manager accepted the activation request, but activation was not confirmed"
@@ -288,15 +321,15 @@ def focus_session(
 # Linux's side of desktop.py
 # --------------------------------------------------------------------------- #
 class X11Host(SessionHost):
-    """Sessions in terminal windows on X11. Nothing is followed in the background: each window
-    is looked for when the o key asks for it."""
+    """Sessions in terminal windows on X11, and Codex sessions in the ChatGPT app's. Nothing is
+    followed in the background: each window is looked for when the o key asks for it."""
 
     def target(self, inst) -> str:
         return f"terminal tty {inst.tty!r} session name {inst.name!r}"
 
     def focus(self, inst, label: str = "") -> tuple[bool, str]:
-        if inst.is_codex:
-            return False, "Codex Desktop focus is unavailable on Linux"
+        if inst.is_codex_app:
+            return focus_codex(label)
         if inst.is_app:
             return False, "Claude Desktop focus is unavailable on Linux"
         return focus_session(inst.pid, inst.tty, label, inst.started_at, inst.name or "")
@@ -325,6 +358,9 @@ class LinuxDesktop(Desktop):
 
     def find_git(self) -> str:
         return find_git()
+
+    def codex_executable(self) -> str:
+        return find_codex()
 
     def session_host(self) -> SessionHost:
         return X11Host()

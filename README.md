@@ -49,11 +49,11 @@ own Mac, which shares them with your team. By default agent-farm only reads loca
 from changing Claude session file times when you press keep. Opting into Codex adds or removes
 agent-farm's marked handlers in Codex's user `hooks.json`.
 
-Codex Desktop sessions are opt-in and use local, user-reviewed lifecycle hooks. From a source
-checkout, run `.venv/bin/python main.py --install-codex-hooks`, then review and trust the
+Codex Desktop sessions, on the Mac and on Linux, are opt-in and use local, user-reviewed
+lifecycle hooks. From a source checkout, run `.venv/bin/python main.py --install-codex-hooks`, then review and trust the
 agent-farm definition in Codex Desktop Settings > Hooks. The installer merges its marked handlers
 into `$CODEX_HOME/hooks.json` (or `~/.codex/hooks.json`) and preserves other hooks. It stores only
-session and turn IDs, event names, receipt times, and the source on `SessionStart`; it never stores
+session, turn and subagent IDs, event names, receipt times, and the source on `SessionStart`; it never stores
 prompt text, tool input, or transcript content. The local app-server resolves the title and working
 folder for each observed session ID without requesting conversation items. Team sharing uses the
 existing owner, title-pattern, and agent-grange flow. `busy` expires after 15 minutes, `waiting`
@@ -509,14 +509,14 @@ the tabs then and once a minute, and brings a tab forward over the same connecti
 Codex hooks provide lifecycle signals. `UserPromptSubmit`, `PreModelRequest` and `PostToolUse`
 mark a turn busy; `PermissionRequest` marks it waiting; `Stop` and `Interrupt` mark it idle; and
 `SessionEnd` marks it dead. `SessionStart` alone does not establish a state. After a permission
-request, the row stays waiting until another event or 30 minutes pass. A busy state expires after
+request, the row stays waiting until Codex makes its next model request, the turn ends, or 30 minutes pass. A busy state expires after
 15 minutes without another event. Expired or unresolved state is `unknown` locally and is never
 reported. After a resumed session, sharing stays suspended until a new event establishes a state.
 The documented app-server's `thread/read` resolves only the exact hook-observed session id to a
 title and working folder. Its runtime status is not used because a separate app-server can report
 `notLoaded` while Codex Desktop is active. The title remains the name used by the existing pattern
-selector and by agent-frolic to find a pull request. Pressing `o` brings Codex Desktop forward; the
-app-server does not expose a way for agent-farm to select one particular conversation. See the
+selector and by agent-frolic to find a pull request. Pressing `o` brings the ChatGPT app forward (on
+Linux, on X11 only, and when it has a window open); the app-server does not expose a way for agent-farm to select one particular conversation. See the
 [Codex session sharing guide](docs/codex-session-sharing.md) for setup and event details.
 
 With reporting on, each snapshot's matching sessions go to agent-grange as one `PUT` to
