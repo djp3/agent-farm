@@ -54,13 +54,7 @@ def record(event: object, path: Path) -> bool:
 
 
 def _is_agent_farm_handler(handler: object) -> bool:
-    if not isinstance(handler, dict):
-        return False
-    if handler.get("statusMessage") == HOOK_MARKER:
-        return True
-    command = handler.get("command")
-    return (isinstance(command, str) and "codex-hook-pilot" in command
-            and "codex_status_hook.py" in command)
+    return isinstance(handler, dict) and handler.get("statusMessage") == HOOK_MARKER
 
 
 def install_config(command: str, config_path: Path | None = None) -> Path:

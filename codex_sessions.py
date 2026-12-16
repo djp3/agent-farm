@@ -7,7 +7,7 @@ desktop.py.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 import hashlib
 import json
 import logging
@@ -29,7 +29,6 @@ EVENT_TAIL_BYTES = 2 * 1024 * 1024
 BUSY_TTL_S = 15 * 60
 WAITING_TTL_S = 30 * 60
 EVENTS_FILE = codex_events_file()
-PILOT_EVENTS_FILE = EVENTS_FILE.with_name("codex-hook-pilot.jsonl")
 
 _BUSY_EVENTS = {"UserPromptSubmit", "PreModelRequest", "PostToolUse"}
 _IDLE_EVENTS = {"Stop", "Interrupt"}
@@ -177,36 +176,35 @@ def _read_events(now: float | None = None) -> dict[str, dict]:
     """Read recent metadata-only hook events; malformed rows are ignored fail-closed."""
     now = time.time() if now is None else now
     latest: dict[str, dict] = {}
-    for path in (PILOT_EVENTS_FILE, EVENTS_FILE):
+    try:
+        with EVENTS_FILE.open("rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - EVENT_TAIL_BYTES))
+            raw = f.read(EVENT_TAIL_BYTES)
+        if size > EVENT_TAIL_BYTES:
+            first_newline = raw.find(b"\n")
+            raw = raw[first_newline + 1:] if first_newline >= 0 else b""
+    except OSError:
+        return latest
+    for line in raw.splitlines():
         try:
-            with path.open("rb") as f:
-                f.seek(0, os.SEEK_END)
-                size = f.tell()
-                f.seek(max(0, size - EVENT_TAIL_BYTES))
-                raw = f.read(EVENT_TAIL_BYTES)
-            if size > EVENT_TAIL_BYTES:
-                first_newline = raw.find(b"\n")
-                raw = raw[first_newline + 1:] if first_newline >= 0 else b""
-        except OSError:
+            event = json.loads(line)
+        except (ValueError, UnicodeDecodeError):
             continue
-        for line in raw.splitlines():
-            try:
-                event = json.loads(line)
-            except (ValueError, UnicodeDecodeError):
-                continue
-            if not isinstance(event, dict):
-                continue
-            sid, name = event.get("session_id"), event.get("event")
-            received = _parse_time(event.get("received_at"))
-            if not isinstance(sid, str) or not sid or not isinstance(name, str) or name not in _ALLOWED_EVENTS:
-                continue
-            invalid_time = received is None
-            received = now if invalid_time else received
-            prior = latest.get(sid)
-            if prior is None or received >= prior["_received_ts"]:
-                latest[sid] = {"event": name, "turn_id": event.get("turn_id"),
-                               "source": event.get("source"),
-                               "_received_ts": received, "_invalid_time": invalid_time}
+        if not isinstance(event, dict):
+            continue
+        sid, name = event.get("session_id"), event.get("event")
+        received = _parse_time(event.get("received_at"))
+        if not isinstance(sid, str) or not sid or not isinstance(name, str) or name not in _ALLOWED_EVENTS:
+            continue
+        invalid_time = received is None
+        received = now if invalid_time else received
+        prior = latest.get(sid)
+        if prior is None or received >= prior["_received_ts"]:
+            latest[sid] = {"event": name, "turn_id": event.get("turn_id"),
+                           "source": event.get("source"),
+                           "_received_ts": received, "_invalid_time": invalid_time}
     return latest
 
 

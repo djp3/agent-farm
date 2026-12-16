@@ -51,7 +51,6 @@ def test_install_merges_hooks_without_replacing_existing_settings_and_is_idempot
         "description": "my hooks", "hooks": {
             "Stop": [{"hooks": [
                 {"type": "command", "command": "echo keep"},
-                {"type": "command", "command": "python3 '/tmp/codex-hook-pilot/codex_status_hook.py'"},
             ]}],
             "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo old agent-farm",
                                                 "statusMessage": codex_status_hook.HOOK_MARKER}]}],
@@ -89,14 +88,11 @@ def test_install_refuses_malformed_config_without_overwriting(tmp_path):
 
 
 def test_read_events_keeps_latest_valid_event_per_session(tmp_path, monkeypatch):
-    pilot = tmp_path / "pilot.jsonl"
     current = tmp_path / "events.jsonl"
-    pilot.write_text(json.dumps({"session_id": "thr_1", "event": "Stop", "received_at": _ts(100)}) + "\n")
-    current.write_text("malformed\n" + json.dumps({
+    current.write_text(json.dumps({"session_id": "thr_1", "event": "Stop", "received_at": _ts(100)}) + "\nmalformed\n" + json.dumps({
         "session_id": "thr_1", "event": "PermissionRequest", "turn_id": "turn_2",
         "received_at": _ts(110), "tool_input": "must not be read",
     }) + "\n")
-    monkeypatch.setattr(codex_sessions, "PILOT_EVENTS_FILE", pilot)
     monkeypatch.setattr(codex_sessions, "EVENTS_FILE", current)
 
     got = codex_sessions._read_events()
@@ -110,7 +106,6 @@ def test_invalid_event_timestamp_remains_unknown_locally(tmp_path, monkeypatch):
     current = tmp_path / "events.jsonl"
     current.write_text(json.dumps({"session_id": "thr_bad_time", "event": "Stop",
                                    "received_at": "not a timestamp"}) + "\n")
-    monkeypatch.setattr(codex_sessions, "PILOT_EVENTS_FILE", tmp_path / "missing.jsonl")
     monkeypatch.setattr(codex_sessions, "EVENTS_FILE", current)
     event = codex_sessions._read_events(now=100)["thr_bad_time"]
     assert codex_sessions._event_status(event, 101)[0] == "unknown"
@@ -171,7 +166,6 @@ def test_snapshot_combines_hook_state_with_metadata_without_listing_threads(tmp_
         "session_id": "thr_codex_3", "event": "Stop", "received_at": _ts(100),
     }) + "\n")
     monkeypatch.setattr(codex_sessions, "EVENTS_FILE", events)
-    monkeypatch.setattr(codex_sessions, "PILOT_EVENTS_FILE", tmp_path / "missing.jsonl")
     monkeypatch.setattr(codex_sessions, "_read_metadata", lambda sid, now: {
         "id": sid, "name": "Codex review #5", "cwd": "/repo", "status": {"type": "notLoaded"},
     })
@@ -259,7 +253,6 @@ def test_rows_that_make_no_sense_never_hide_the_other_sessions(tmp_path, monkeyp
             {"session_id": "thr_object", "event": {"name": "Stop"}, "received_at": _ts(100)},
             {"session_id": ["thr_x"], "event": "Stop", "received_at": _ts(100)}, ["not", "an", "object"], 7]
     events.write_text("".join(json.dumps(row) + "\n" for row in rows))
-    monkeypatch.setattr(codex_sessions, "PILOT_EVENTS_FILE", tmp_path / "missing.jsonl")
     monkeypatch.setattr(codex_sessions, "EVENTS_FILE", events)
     got = codex_sessions._read_events(now=101)
     assert set(got) == {"thr_ok", "thr_no_time"}
