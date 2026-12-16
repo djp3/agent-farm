@@ -732,6 +732,8 @@ def detail_text(obj, now: float) -> Text:
             kv("git", line, "cyan")
         else:
             kv("git", "not a git repository", "dim")
+        if i.is_codex:                      # its hooks tell no more than this
+            return out
         effort = i.transcript.effort if i.transcript else ""
         kv("model", i.model + (f" · {effort} effort" if effort else ""))
         kv("started", fmt_age(i.started_at, now) + " ago")

@@ -823,7 +823,11 @@ class Collector:
         # the documented app-server. Keep this additive: Claude collection stays intact.
         try:
             from codex_sessions import snapshot as codex_snapshot
-            out.extend(codex_snapshot())
+            codex = codex_snapshot()
+            for inst in codex:
+                if inst.alive and inst.cwd:
+                    inst.git = git_info(inst.cwd)
+            out.extend(codex)
         except Exception:
             if _debounce.ok("codex"):           # this runs every second
                 log.exception("Codex metadata collection failed")

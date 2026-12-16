@@ -493,3 +493,18 @@ def test_only_the_recent_part_of_a_large_file_is_read(tmp_path, monkeypatch):
     monkeypatch.setattr(codex_sessions, "EVENT_TAIL_BYTES", 5000)
     got = list(codex_sessions._Events(target).read(101))
     assert got == [f"thr_{n}" for n in range(1000 - len(got), 1000)] and 10 < len(got) < 100
+
+
+def test_the_detail_pane_shows_a_codex_sessions_repository_and_nothing_made_up(tmp_path, monkeypatch):
+    for args in (["init", "-q", "-b", "orchard-branch"], ["-c", "user.name=x", "-c", "user.email=x@example.com",
+                                                        "commit", "-q", "--allow-empty", "-m", "x"]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True)
+    monkeypatch.setattr(codex_sessions, "snapshot", lambda: [codex_sessions._as_instance(
+        "thr_1", {"event": "Stop", "_received_ts": 100}, {"name": "orchard", "cwd": str(tmp_path)}, 101)])
+    c = collector.Collector()
+    monkeypatch.setattr(c, "_process_table", lambda: [])
+    [inst] = [i for i in c.snapshot() if i.is_codex]
+    text = main.detail_text(inst, 101).plain
+    assert "@ orchard-branch" in text and str(tmp_path) in text
+    for claim in ("not a git repository", "started", "transcript", "model"):
+        assert claim not in text
