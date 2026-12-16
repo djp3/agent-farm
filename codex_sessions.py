@@ -198,14 +198,14 @@ def _read_events(now: float | None = None) -> dict[str, dict]:
                 continue
             sid, name = event.get("session_id"), event.get("event")
             received = _parse_time(event.get("received_at"))
-            if not isinstance(sid, str) or not sid or name not in _ALLOWED_EVENTS:
+            if not isinstance(sid, str) or not sid or not isinstance(name, str) or name not in _ALLOWED_EVENTS:
                 continue
             invalid_time = received is None
             received = now if invalid_time else received
             prior = latest.get(sid)
             if prior is None or received >= prior["_received_ts"]:
                 latest[sid] = {"event": name, "turn_id": event.get("turn_id"),
-                               "source": event.get("source"), "received_at": event["received_at"],
+                               "source": event.get("source"),
                                "_received_ts": received, "_invalid_time": invalid_time}
     return latest
 

@@ -820,7 +820,8 @@ class Collector:
             from codex_sessions import snapshot as codex_snapshot
             out.extend(codex_snapshot())
         except Exception:
-            log.exception("Codex metadata collection failed")
+            if _debounce.ok("codex"):           # this runs every second
+                log.exception("Codex metadata collection failed")
         out.sort(key=lambda i: (not i.alive, i.started_at or 0))
         return out
 

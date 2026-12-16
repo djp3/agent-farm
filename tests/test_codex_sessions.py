@@ -249,3 +249,19 @@ def test_without_a_codex_to_ask_the_session_is_still_listed(monkeypatch):
     monkeypatch.setattr(codex_sessions, "_read_events", lambda now: {"thr_codex_4": {"event": "Stop", "_received_ts": 100}})
     [inst] = codex_sessions.snapshot(now=101)
     assert (inst.name, inst.status) == ("Codex session codex_4", "unknown")
+
+
+def test_rows_that_make_no_sense_never_hide_the_other_sessions(tmp_path, monkeypatch):
+    events = tmp_path / "events.jsonl"
+    rows = [{"session_id": "thr_ok", "event": "Stop", "received_at": _ts(100)},
+            {"session_id": "thr_no_time", "event": "Stop"},
+            {"session_id": "thr_list", "event": ["Stop"], "received_at": _ts(100)},
+            {"session_id": "thr_object", "event": {"name": "Stop"}, "received_at": _ts(100)},
+            {"session_id": ["thr_x"], "event": "Stop", "received_at": _ts(100)}, ["not", "an", "object"], 7]
+    events.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    monkeypatch.setattr(codex_sessions, "PILOT_EVENTS_FILE", tmp_path / "missing.jsonl")
+    monkeypatch.setattr(codex_sessions, "EVENTS_FILE", events)
+    got = codex_sessions._read_events(now=101)
+    assert set(got) == {"thr_ok", "thr_no_time"}
+    assert codex_sessions._event_status(got["thr_ok"], 101)[0] == "idle"
+    assert codex_sessions._event_status(got["thr_no_time"], 101)[0] == "unknown"
