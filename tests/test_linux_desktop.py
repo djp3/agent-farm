@@ -498,3 +498,26 @@ def test_programs_the_packaged_app_starts_use_the_systems_libraries(frozen, env,
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                           cwd=Path(linux_desktop.__file__).parent, env={"PATH": "/usr/bin:/bin", **env})
     assert done.stdout.strip() == f"{expected} False", done.stderr
+
+
+def test_a_shell_left_in_the_sessions_folder_is_not_taken_for_the_session(monkeypatch):
+    """Whichever terminal it is: the windows compared are only those the session's terminal owns."""
+    class Process:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def parents(self):
+            return [Process(3439)] if self.pid == 100 else []
+
+        def cwd(self):
+            return "/srv/orchard"
+
+        def exe(self):
+            return "/usr/bin/xfce4-terminal"
+
+    monkeypatch.setattr(linux_desktop.psutil, "Process", Process)
+    windows = [("0x01", 3439, "✳ orchard"), ("0x02", 3439, "me@host: /srv/orchard"), ("0x03", 9000, "✳ orchard")]
+    monkeypatch.setattr(linux_desktop, "_window_list", lambda: windows)
+    assert linux_desktop._focus_windows(100, "orchard") == ["0x01"]
+    windows[0] = ("0x01", 3439, "something else")        # no window has its name: the folder then
+    assert linux_desktop._focus_windows(100, "orchard") == ["0x02"]

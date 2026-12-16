@@ -200,33 +200,16 @@ def _title_matches_session_name(title: str, session_name: str) -> bool:
 
 
 def _matching_windows_by_session_name(session_name: str) -> list[str]:
-    """Find GNOME Terminal windows with the exact Claude session title."""
+    """Find windows with the exact Claude session title, whoever owns them."""
     if not session_name:
         log.info("focus title lookup: session name is empty")
         return []
     windows = _window_list()
-    title_candidates = [
-        window for window in windows
-        if _title_matches_session_name(window[2], session_name)
-    ]
-    if not title_candidates:
+    matches = [window_id for window_id, _pid, title in windows if _title_matches_session_name(title, session_name)]
+    if not matches:
         log.info(
             "focus title lookup for %r: no matching title among %d windows",
             session_name, len(windows),
-        )
-        return []
-    matches = []
-    for window_id, window_pid, _title in title_candidates:
-        try:
-            executable = psutil.Process(window_pid).exe()
-        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-            continue
-        if os.path.basename(executable) == "gnome-terminal-server":
-            matches.append(window_id)
-    if not matches:
-        log.info(
-            "focus title lookup for %r: %d title candidates, none owned by GNOME Terminal",
-            session_name, len(title_candidates),
         )
     return matches
 
@@ -234,19 +217,17 @@ def _matching_windows_by_session_name(session_name: str) -> list[str]:
 def _focus_windows(pid: int, session_name: str = "") -> list[str]:
     """The session's window, chosen only among windows its own ancestors own. One terminal
     process can own many windows (GNOME Terminal's server owns all of its), so a title then
-    narrows them: the session's folder, or the session's name. A title alone never picks a
-    window: another session can carry the same name."""
+    narrows them: the session's name, which Claude Code gives its window, else the session's
+    folder. The name goes first, since a shell left idle in the same folder is titled with the
+    folder. A title alone never picks a window: another session can carry the same name."""
     owned = _matching_windows(pid)
     if len(owned) <= 1:
         return owned
-    by_cwd = _matching_windows_by_cwd(pid)
-    if len(by_cwd) == 1:
-        return by_cwd
     if session_name:
         by_name = [w for w in _matching_windows_by_session_name(session_name) if w in owned]
         if by_name:
             return by_name
-    return by_cwd or owned
+    return _matching_windows_by_cwd(pid) or owned
 
 
 def focus_session(
