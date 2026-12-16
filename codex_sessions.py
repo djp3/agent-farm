@@ -28,6 +28,8 @@ METADATA_TTL_S = 20.0
 EVENT_TAIL_BYTES = 2 * 1024 * 1024
 BUSY_TTL_S = 15 * 60
 WAITING_TTL_S = 30 * 60
+ENDED_KEEP_S = 10 * 60          # how long a session that ended is still listed
+QUIET_KEEP_S = 24 * 3600       # and one that says nothing: Codex may have gone without a SessionEnd
 EVENTS_FILE = codex_events_file()
 
 _BUSY_EVENTS = {"UserPromptSubmit", "PreModelRequest", "PostToolUse"}
@@ -246,8 +248,10 @@ def _event_status(event: dict, now: float) -> tuple[str, float]:
     return "unknown", since
 
 
-def _session_ids(events: dict[str, dict]) -> list[str]:
-    return list(events)
+def _session_ids(events: dict[str, dict], now: float) -> list[str]:
+    """The sessions still worth a row."""
+    return [sid for sid, e in events.items()
+            if now - e["_received_ts"] <= (ENDED_KEEP_S if e["event"] == "SessionEnd" else QUIET_KEEP_S)]
 
 
 def _read_metadata(session_id: str, now: float) -> dict | None:
@@ -297,7 +301,7 @@ def snapshot(now: float | None = None) -> list[Instance]:
     now = time.time() if now is None else now
     events = _read_events(now)
     out = []
-    for session_id in _session_ids(events):
+    for session_id in _session_ids(events, now):
         thread = _read_metadata(session_id, now)
         out.append(_as_instance(session_id, events[session_id], thread, now))
     return out

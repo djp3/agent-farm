@@ -326,3 +326,17 @@ def test_an_event_with_a_large_prompt_or_tool_output_is_recorded(tmp_path):
     subprocess.run([sys.executable, "codex_status_hook.py", str(target)], input=json.dumps(event), text=True, cwd=ROOT, check=True)
     assert json.loads(target.read_text())["event"] == "PostToolUse"
     assert "private" not in target.read_text()
+
+
+def test_ended_and_silent_sessions_leave_the_list(tmp_path, monkeypatch):
+    events, asked = tmp_path / "events.jsonl", []
+    now = 1_000_000
+    ages = {"ended": ("SessionEnd", codex_sessions.ENDED_KEEP_S - 5), "long_ended": ("SessionEnd", codex_sessions.ENDED_KEEP_S + 5),
+            "idle": ("Stop", codex_sessions.QUIET_KEEP_S - 5), "silent": ("Stop", codex_sessions.QUIET_KEEP_S + 5)}
+    events.write_text("".join(json.dumps({"session_id": sid, "event": event, "received_at": _ts(now - age)}) + "\n"
+                              for sid, (event, age) in ages.items()))
+    monkeypatch.setattr(codex_sessions, "EVENTS_FILE", events)
+    monkeypatch.setattr(codex_sessions, "_read_metadata", lambda sid, now: asked.append(sid) or {"name": sid, "cwd": "/repo"})
+    rows = codex_sessions.snapshot(now=now)
+    assert [(i.name, i.status) for i in rows] == [("ended", "dead"), ("idle", "idle")]
+    assert asked == ["ended", "idle"]                    # and Codex is not asked about the others

@@ -119,6 +119,8 @@ mean the pull request or coding task is complete. After a session resumes, agent
 local as `unknown` until a later event establishes a reliable state.
 See the official [SessionEnd event documentation](https://developers.openai.com/codex/hooks#sessionend).
 
+A session leaves the list 10 minutes after it ended, or after a day without any event.
+
 ## Share a session with the team
 
 1. Start agent-farm and Codex Desktop. Create or resume the Codex session you want to share.
