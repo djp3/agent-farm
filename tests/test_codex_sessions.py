@@ -318,3 +318,11 @@ def test_waiting_is_counted_from_when_it_was_asked(tmp_path, monkeypatch):
     monkeypatch.setattr(codex_sessions, "EVENTS_FILE", target)
     _write(target, ("PermissionRequest", 100), ("PostToolUse", 160))
     assert codex_sessions._event_status(codex_sessions._read_events(now=200)["thr_1"], 200) == ("waiting", 100)
+
+
+def test_an_event_with_a_large_prompt_or_tool_output_is_recorded(tmp_path):
+    target = tmp_path / "events.jsonl"
+    event = {"hook_event_name": "PostToolUse", "session_id": "thr_1", "tool_response": "private " * 500_000}
+    subprocess.run([sys.executable, "codex_status_hook.py", str(target)], input=json.dumps(event), text=True, cwd=ROOT, check=True)
+    assert json.loads(target.read_text())["event"] == "PostToolUse"
+    assert "private" not in target.read_text()

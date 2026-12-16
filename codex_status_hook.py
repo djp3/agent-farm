@@ -20,7 +20,6 @@ from pathlib import Path
 
 ALLOWED = {"SessionStart", "UserPromptSubmit", "PreModelRequest", "PermissionRequest",
            "PostToolUse", "Stop", "Interrupt", "SessionEnd"}
-MAX_INPUT_BYTES = 64 * 1024
 HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreModelRequest", "PermissionRequest",
                "PostToolUse", "Stop", "Interrupt", "SessionEnd")
 HOOK_MARKER = "Reporting Codex session state to agent-farm"
@@ -157,10 +156,7 @@ def hook_config(command: str) -> dict:
 
 def main(events_file: str = "") -> int:
     try:
-        raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
-        if len(raw) > MAX_INPUT_BYTES:
-            return 0
-        event = json.loads(raw)
+        event = json.loads(sys.stdin.buffer.read())     # all of it: prompts and tool output can be large
         if not events_file:
             from apppaths import codex_events_file
             events_file = str(codex_events_file())
