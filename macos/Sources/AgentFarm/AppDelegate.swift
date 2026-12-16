@@ -207,11 +207,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Loca
 
     /// Has the GPU draw the text, which takes the window about half the CPU. SwiftTerm draws
     /// without it unless asked, and goes on doing so where Metal cannot start.
-    private func drawWithMetal(_ view: LocalProcessTerminalView) {
+    private func drawWithMetal(_ view: LocalProcessTerminalView, afresh: Bool = false) {
         do {
+            if afresh { try view.setUseMetal(false) }
             try view.setUseMetal(true)
         } catch {
-            NSLog("agent-farm: drawing without Metal: \(error)")
+            NSLog("agent-farm: Metal could not start: \(error)")
         }
     }
 
@@ -420,6 +421,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Loca
     @objc func toggleSmoothing(_ sender: NSMenuItem) {
         fontSmoothing.toggle()
         terminal.fontSmoothing = fontSmoothing
+        // Metal keeps a picture of every glyph it has drawn, and files it by font and glyph alone.
+        // Only a renderer started afresh draws them again with the smoothing there is now.
+        if terminal.isUsingMetalRenderer { drawWithMetal(terminal, afresh: true) }
         terminal.needsDisplay = true
         sender.state = fontSmoothing ? .on : .off
     }
