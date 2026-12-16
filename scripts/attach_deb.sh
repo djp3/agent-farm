@@ -28,10 +28,12 @@ SAID=$(gh workflow run release.yml --repo "$REPO" --ref "$TAG" -f linux_only=tru
     || die "could not start the Linux package job on $TAG: $SAID"
 # gh prints the new run's address when GitHub returns it. When it does not, the run is the one
 # on this tag that was not there a moment ago: GitHub lists a dispatched run within seconds.
-RUN=$(printf '%s\n' "$SAID" | sed -n 's#.*/actions/runs/\([0-9][0-9]*\).*#\1#p' | head -1)
+# (No reader below stops at its first match: under pipefail the writer it left would fail the
+# pipeline, and the script would end unheard. awk's !n++ reads to the end and keeps the first.)
+RUN=$(printf '%s\n' "$SAID" | sed -n 's#.*/actions/runs/\([0-9][0-9]*\).*#\1#p' | awk '!n++')
 for _ in $(seq 30); do
     [ -n "$RUN" ] && break
-    RUN=$(runs | grep -vxF -f <(printf '%s\n' "$BEFORE") | head -1 || true)
+    RUN=$(runs | grep -vxF -f <(printf '%s\n' "$BEFORE") | awk '!n++' || true)
     [ -n "$RUN" ] || sleep 2
 done
 [ -n "$RUN" ] || die "the Linux package job was started on $TAG, but its run did not appear; see https://github.com/$REPO/actions/workflows/release.yml"
@@ -39,5 +41,5 @@ URL="https://github.com/$REPO/actions/runs/$RUN"
 echo "building $DEB on GitHub: $URL"
 gh run watch "$RUN" --repo "$REPO" --exit-status --interval 15 >/dev/null \
     || die "the Linux package job failed: $URL"
-assets | grep -qxF "$DEB" || die "the Linux package job finished, but $TAG does not carry $DEB: $URL"
+[ -n "$(assets | grep -xF "$DEB")" ] || die "the Linux package job finished, but $TAG does not carry $DEB: $URL"
 echo "attached: https://github.com/$REPO/releases/download/$TAG/$DEB"
