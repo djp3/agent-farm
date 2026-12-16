@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Record only Codex lifecycle metadata for agent-farm; never steer the session."""
+"""Record only Codex lifecycle metadata for agent-farm; never steer the session.
+
+    codex_status_hook.py EVENTS_FILE      (one event, as JSON on standard input)
+
+Codex runs this on every event and waits for it, so it imports nothing of agent-farm's: the
+installed command names the file to write. (The packaged app has no Python to run a script
+with: there the command is the app's own core with --codex-hook, which loads main.py first.)
+A command installed without a file still works, and asks apppaths for it.
+"""
 from __future__ import annotations
 
 import fcntl
@@ -10,8 +18,6 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-EVENTS_FILE = Path(os.environ.get("AGENT_FARM_CODEX_EVENTS_FILE") or
-                   Path.home() / "Library" / "Application Support" / "agent-farm" / "codex-events.jsonl")
 ALLOWED = {"SessionStart", "UserPromptSubmit", "PreModelRequest", "PermissionRequest",
            "PostToolUse", "Stop", "Interrupt", "SessionEnd"}
 MAX_INPUT_BYTES = 64 * 1024
@@ -20,7 +26,7 @@ HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreModelRequest", "Permissio
 HOOK_MARKER = "Reporting Codex session state to agent-farm"
 
 
-def record(event: object, path: Path = EVENTS_FILE) -> bool:
+def record(event: object, path: Path) -> bool:
     if not isinstance(event, dict):
         return False
     name = event.get("hook_event_name")
@@ -153,12 +159,16 @@ def hook_config(command: str) -> dict:
     }
 
 
-def main() -> int:
+def main(events_file: str = "") -> int:
     try:
         raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
         if len(raw) > MAX_INPUT_BYTES:
             return 0
-        record(json.loads(raw))
+        event = json.loads(raw)
+        if not events_file:
+            from apppaths import codex_events_file
+            events_file = str(codex_events_file())
+        record(event, Path(events_file))
     except Exception:
         # A monitoring hook must not interrupt or block the user's Codex session.
         return 0
@@ -166,4 +176,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(*sys.argv[1:2]))

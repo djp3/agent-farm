@@ -1,9 +1,20 @@
 from datetime import datetime, timezone
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 
+import pytest
+
+import apppaths
 import codex_sessions
 import codex_status_hook
+import desktop
 import grange
+
+ROOT = Path(__file__).resolve().parent.parent
+EVENT = json.dumps({"hook_event_name": "Stop", "session_id": "thr_1"})
 
 
 def _ts(seconds):
@@ -176,3 +187,65 @@ def test_snapshot_combines_hook_state_with_metadata_without_listing_threads(tmp_
     }, {"name": "Codex review #5", "cwd": "/repo"}, 101)
     assert ended.status == "dead"
     assert not ended.alive
+
+
+@pytest.mark.parametrize("platform, folder", [
+    ("darwin", "Library/Application Support/agent-farm"),
+    ("linux", ".config/agent-farm"),
+])
+def test_the_events_file_is_in_the_platforms_folder_from_a_checkout_too(monkeypatch, tmp_path, platform, folder):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for var in ("AGENT_FARM_CODEX_EVENTS_FILE", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(var, raising=False)
+    assert not apppaths.FROZEN
+    assert apppaths.codex_events_file() == tmp_path / folder / "codex-events.jsonl"
+    monkeypatch.setenv("AGENT_FARM_CODEX_EVENTS_FILE", str(tmp_path / "chosen.jsonl"))
+    assert apppaths.codex_events_file() == tmp_path / "chosen.jsonl"
+
+
+def test_the_hook_writes_where_its_command_says_and_loads_nothing_of_agent_farms(tmp_path):
+    """Codex waits for the hook on every event, so it must stay a small program."""
+    target = tmp_path / "some folder" / "events.jsonl"
+    code = ("import runpy, sys; sys.argv = ['hook', sys.argv[1]]\n"
+            "try: runpy.run_path('codex_status_hook.py', run_name='__main__')\n"
+            "except SystemExit as done: assert done.code == 0\n"
+            "print(sorted({'apppaths', 'desktop', 'mac_desktop', 'linux_desktop', 'collector'} & set(sys.modules)))")
+    done = subprocess.run([sys.executable, "-c", code, str(target)], input=EVENT, capture_output=True, text=True, cwd=ROOT)
+    assert (done.returncode, done.stdout.strip()) == (0, "[]"), done.stderr
+    assert json.loads(target.read_text())["event"] == "Stop"
+
+
+def test_a_hook_installed_before_its_command_named_the_file_still_records(tmp_path):
+    target = tmp_path / "events.jsonl"
+    env = {**os.environ, "AGENT_FARM_CODEX_EVENTS_FILE": str(target)}
+    for command in (["codex_status_hook.py"], ["main.py", "--codex-hook"]):
+        done = subprocess.run([sys.executable, *command], input=EVENT, capture_output=True, text=True, cwd=ROOT, env=env)
+        assert (done.returncode, done.stdout) == (0, ""), done.stderr
+    assert len(target.read_text().splitlines()) == 2
+
+
+def test_the_installed_command_names_the_file_the_collector_reads(tmp_path):
+    """Run the command exactly as Codex would, through a shell, with a space in the path."""
+    target = tmp_path / "Application Support" / "events.jsonl"
+    env = {**os.environ, "AGENT_FARM_CODEX_EVENTS_FILE": str(target)}
+    printed = subprocess.run([sys.executable, "main.py", "--print-codex-hooks"], capture_output=True, text=True,
+                             cwd=ROOT, env=env, check=True).stdout
+    command = json.loads(printed)["hooks"]["Stop"][0]["hooks"][0]["command"]
+    env.pop("AGENT_FARM_CODEX_EVENTS_FILE")                # the command alone must say where
+    subprocess.run(command, shell=True, input=EVENT, text=True, env=env, check=True, cwd=tmp_path)
+    assert json.loads(target.read_text())["session_id"] == "thr_1"
+
+
+def test_without_a_codex_to_ask_the_session_is_still_listed(monkeypatch):
+    class NoCodex:
+        def codex_executable(self):
+            return ""
+
+    monkeypatch.setattr(desktop, "current", NoCodex)
+    monkeypatch.setattr(codex_sessions, "_client", None)
+    monkeypatch.setattr(codex_sessions, "_metadata_cache", {})
+    monkeypatch.setattr(codex_sessions, "_server_retry_after", 0.0)
+    monkeypatch.setattr(codex_sessions, "_read_events", lambda now: {"thr_codex_4": {"event": "Stop", "_received_ts": 100}})
+    [inst] = codex_sessions.snapshot(now=101)
+    assert (inst.name, inst.status) == ("Codex session codex_4", "unknown")

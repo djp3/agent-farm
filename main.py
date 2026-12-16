@@ -45,7 +45,7 @@ from collector import (Agent, Collector, ErrorCounter, Instance, Shell, clean_te
 import desktop
 import grange
 from desktop import Heart
-from apppaths import app_version
+from apppaths import app_version, codex_events_file
 from expiring import DAY, DEFAULT_PERIOD_DAYS, Expiring, ExpiryScanner
 from expiring import WINDOW_DAYS as EXPIRY_DAYS
 from limits import EXTRA_LABEL, OVER_PCT, WARN_PCT, WEEK_S, LimitsReport, PlanLimits, Window
@@ -2702,7 +2702,7 @@ if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser(description=f"Monitor agent sessions on {desktop.current().this_machine}.")
     env = os.environ
-    ap.add_argument("--codex-hook", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--codex-hook", nargs="?", const="", metavar="EVENTS_FILE", help=argparse.SUPPRESS)
     hook_action = ap.add_mutually_exclusive_group()
     hook_action.add_argument("--install-codex-hooks", action="store_true",
                              help="add metadata-only Codex hooks to the user hooks.json (Codex will ask you to review them)")
@@ -2717,14 +2717,14 @@ if __name__ == "__main__":
                     default=(env.get("AGENT_FARM_USAGE") or env.get("CLAUDE_MONITOR_USAGE") or "") not in ("", "0", "false"),
                     help="start with the usage panel shown (default: the saved setting)")
     args = ap.parse_args()
-    if args.codex_hook:
+    if args.codex_hook is not None:
         from codex_status_hook import main as codex_hook_main
-        sys.exit(codex_hook_main())
+        sys.exit(codex_hook_main(args.codex_hook))
     if args.install_codex_hooks or args.remove_codex_hooks or args.print_codex_hooks:
         from codex_status_hook import hook_config, install_config, remove_config
-        command = shlex.join([sys.executable, "--codex-hook"] if getattr(sys, "frozen", False)
-                              else [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                                  "codex_status_hook.py")])
+        hook = (["--codex-hook"] if getattr(sys, "frozen", False)
+                else [os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex_status_hook.py")])
+        command = shlex.join([sys.executable, *hook, str(codex_events_file())])
         try:
             if args.install_codex_hooks:
                 path = install_config(command)

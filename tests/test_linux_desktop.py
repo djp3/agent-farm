@@ -41,7 +41,8 @@ def test_every_helper_is_run_by_absolute_path():
     """Nothing is looked up on PATH, where Ubuntu puts the user-writable ~/.local/bin first."""
     source = Path(linux_desktop.__file__).read_text()
     assert "shutil" not in source and "which(" not in source
-    helpers = [linux_desktop.PS, linux_desktop.WMCTRL, linux_desktop.XPROP, *linux_desktop.GIT_CANDIDATES]
+    helpers = [linux_desktop.PS, linux_desktop.WMCTRL, linux_desktop.XPROP, *linux_desktop.GIT_CANDIDATES,
+               linux_desktop.CHATGPT_APP, *linux_desktop.CODEX_CANDIDATES]
     assert all(os.path.isabs(helper) for helper in helpers)
     assert linux_desktop.PS == collector.PS
 
@@ -405,10 +406,41 @@ def test_focus_does_not_claim_success_until_the_window_is_active(monkeypatch):
 
 
 # ---- the collector on Linux ---------------------------------------------------------------- #
-def test_a_codex_session_is_refused_rather_than_looked_up_by_its_made_up_pid(monkeypatch):
+def test_a_codex_session_brings_forward_the_window_the_chatgpt_app_owns(monkeypatch):
+    """Found by the program that owns it: a browser tab titled ChatGPT is not the app, and the
+    row's made-up pid is never looked up as a terminal's."""
     monkeypatch.setattr(linux_desktop, "focus_session", lambda *a: pytest.fail("looked for a terminal window"))
+    owners = {100: "/usr/lib/firefox/firefox", 200: linux_desktop.CHATGPT_APP}
+    monkeypatch.setattr(linux_desktop, "_executable", lambda pid: owners.get(pid, ""))
+    windows = [("0x01", 100, "ChatGPT"), ("0x02", 200, "orchard")]
+    monkeypatch.setattr(linux_desktop, "_window_list", lambda: windows)
+    ran = []
+
+    def run(command, **kw):
+        ran.append(command)
+        return subprocess.CompletedProcess(command, 0, "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x2", "")
+
+    monkeypatch.setattr(linux_desktop.subprocess, "run", run)
     inst = collector.Instance(pid=2_000_000_001, name="orchard", entrypoint="codex-desktop")
-    assert linux_desktop.X11Host().focus(inst) == (False, "Codex Desktop focus is unavailable on Linux")
+    assert linux_desktop.X11Host().focus(inst) == (True, "")
+    assert ran[0] == [linux_desktop.WMCTRL, "-ia", "0x02"]
+
+    ran.clear()
+    windows.pop()
+    assert linux_desktop.X11Host().focus(inst) == (False, "ChatGPT has no window open")
+    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+    assert linux_desktop.X11Host().focus(inst) == (False, "X11 terminal focus is unavailable on Wayland")
+    assert ran == []
+
+
+def test_find_codex_prefers_the_apps_own_then_a_system_wide_install(monkeypatch):
+    monkeypatch.setenv("PATH", "/home/someone/.local/bin")
+    present = {"/usr/lib/chatgpt/resources/codex", "/usr/local/bin/codex", "/usr/bin/codex"}
+    monkeypatch.setattr(linux_desktop, "_installed", lambda path: path in present)
+    for expected in linux_desktop.CODEX_CANDIDATES:
+        assert linux_desktop.LinuxDesktop().codex_executable() == expected
+        present.discard(expected)
+    assert linux_desktop.LinuxDesktop().codex_executable() == ""
 
 
 def test_on_linux_the_collector_uses_linux_tools_and_never_iterm2(monkeypatch):

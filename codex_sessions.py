@@ -2,6 +2,8 @@
 
 Hooks are the state source. The documented app-server is used only to resolve a hook's
 session id to a title and working directory; this module never requests turn or item data.
+What differs between platforms (which codex to run, where the events are kept) is asked of
+desktop.py.
 """
 from __future__ import annotations
 
@@ -11,13 +13,13 @@ import json
 import logging
 import os
 import atexit
-from pathlib import Path
 import select
-import shutil
 import subprocess
 import threading
 import time
 
+import desktop
+from apppaths import codex_events_file
 from collector import Instance, clean_text
 
 log = logging.getLogger("agent_farm.codex")
@@ -26,9 +28,8 @@ METADATA_TTL_S = 20.0
 EVENT_TAIL_BYTES = 2 * 1024 * 1024
 BUSY_TTL_S = 15 * 60
 WAITING_TTL_S = 30 * 60
-EVENTS_FILE = Path(os.environ.get("AGENT_FARM_CODEX_EVENTS_FILE") or
-                   Path.home() / "Library" / "Application Support" / "agent-farm" / "codex-events.jsonl")
-PILOT_EVENTS_FILE = Path.home() / "Library" / "Application Support" / "agent-farm" / "codex-hook-pilot.jsonl"
+EVENTS_FILE = codex_events_file()
+PILOT_EVENTS_FILE = EVENTS_FILE.with_name("codex-hook-pilot.jsonl")
 
 _BUSY_EVENTS = {"UserPromptSubmit", "PreModelRequest", "PostToolUse"}
 _IDLE_EVENTS = {"Stop", "Interrupt"}
@@ -37,17 +38,6 @@ _lock = threading.RLock()
 _client: "AppServerClient | None" = None
 _metadata_cache: dict[str, tuple[float, dict | None]] = {}
 _server_retry_after = 0.0
-
-
-def _codex_executable() -> str | None:
-    bundled_paths = (
-        Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
-        Path.home() / "Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
-    )
-    for bundled in bundled_paths:
-        if bundled.is_file():
-            return str(bundled)
-    return shutil.which("codex")
 
 
 class AppServerClient:
@@ -164,7 +154,7 @@ def _app_server() -> AppServerClient | None:
         if _client:
             _client.close()
             _client = None
-        executable = _codex_executable()
+        executable = desktop.current().codex_executable()
         if not executable:
             return None
         _client = AppServerClient(executable)

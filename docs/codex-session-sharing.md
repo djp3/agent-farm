@@ -4,18 +4,18 @@ agent-farm can show Codex Desktop conversations beside Claude Code sessions. Cod
 opt-in: a local Codex hook records lifecycle metadata, and agent-farm uses the official local
 Codex app-server interface to look up the title and working folder for that exact session ID.
 
-This guide covers the macOS agent-farm app and source checkout. It does not configure Codex to
-run tasks or change how a Codex session works. The hook only reports lifecycle events to the
+This guide covers the agent-farm app on macOS and Linux, and a source checkout. It does not
+configure Codex to run tasks or change how a Codex session works. The hook only reports lifecycle events to the
 local agent-farm process.
 
 ## Requirements
 
 - Codex Desktop with hooks enabled and a Codex app-server executable available to agent-farm.
-  agent-farm uses the Codex app bundled with ChatGPT when available, then falls back to `codex`
-  on `PATH`.
+  agent-farm uses the one inside the ChatGPT app when available, then a command-line `codex` in
+  `/opt/homebrew/bin` (macOS), `/usr/local/bin` or `/usr/bin` (Linux). It does not search `PATH`.
 - agent-farm installed, or a source checkout with its Python environment set up. See
   [Running from source](../README.md#running-from-source).
-- To share sessions with teammates, agent-grange must be running on this Mac, reporting must be
+- To share sessions with teammates, agent-grange must be running on this computer, reporting must be
   enabled in agent-farm, a GitHub owner must be available, and an enabled name pattern must match
   the Codex session title. Local Codex status works without team reporting.
 
@@ -35,7 +35,7 @@ From the agent-farm checkout, after setting up its virtual environment:
 
 ### From the packaged app
 
-If the app is installed in `/Applications`, run:
+On macOS, if the app is installed in `/Applications`, run:
 
 ```sh
 "/Applications/agent-farm.app/Contents/Resources/agent-farm-core/agent-farm-core" \
@@ -43,6 +43,12 @@ If the app is installed in `/Applications`, run:
 ```
 
 If you installed the app elsewhere, change the path to its `agent-farm-core` executable.
+
+On Linux, with the `.deb` installed, run:
+
+```sh
+/usr/lib/agent-farm/core/agent-farm-core --install-codex-hooks
+```
 
 ### Review and trust
 
@@ -76,8 +82,9 @@ the recommended option.
 ## What the hooks record
 
 Codex passes JSON to hook commands on standard input. That input can contain prompt and tool
-fields, but agent-farm stores only these fields in
-`~/Library/Application Support/agent-farm/codex-events.jsonl`:
+fields, but agent-farm stores only these fields in `codex-events.jsonl`, in
+`~/Library/Application Support/agent-farm` on macOS and `$XDG_CONFIG_HOME/agent-farm` (default
+`~/.config/agent-farm`) on Linux:
 
 - the exact Codex session ID;
 - the turn ID, when present;
@@ -144,14 +151,19 @@ No code change to agent-grange, agent-frolic, or agent-grange-viz is needed for 
   event merely because hooks were installed.
 - **The session is `unknown`:** agent-farm could not establish a reliable state or resolve a
   title for the observed session ID. It remains local until a later event and successful metadata
-  lookup are available. Confirm that the bundled Codex executable or `codex` on `PATH` can run.
+  lookup are available. Confirm that the ChatGPT app is installed, or a command-line `codex` in
+  one of the folders under [Requirements](#requirements).
 - **The session is local but absent from the team:** enable **Report to agent-grange**, confirm
   an enabled pattern matches the title, make sure an owner login is set, and check that
   agent-grange is running. Unknown states are always excluded from sharing.
 - **Remove the integration:** run the matching source or app command with
   `--remove-codex-hooks`. It removes only agent-farm's marked handlers and keeps other hooks.
-  To also remove the local event history, delete
-  `~/Library/Application Support/agent-farm/codex-events.jsonl` after removing the hooks.
+  To also remove the local event history, delete `codex-events.jsonl` (see
+  [What the hooks record](#what-the-hooks-record)) after removing the hooks.
+
+- **`o` does not bring ChatGPT forward on Linux:** it needs an X11 session, `wmctrl` and `xprop`,
+  and a ChatGPT window that is open. It finds the app where OpenAI's package installs it,
+  `/usr/lib/chatgpt`.
 
 ## Official Codex documentation
 
