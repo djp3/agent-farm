@@ -132,6 +132,7 @@ def remove_config(config_path: Path | None = None) -> Path:
 
 
 def _write_config(config_path: Path, config: dict) -> None:
+    config_path = config_path.resolve()         # a link (into a dotfiles repo, say) stays a link
     content = (json.dumps(config, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     fd, temp_name = tempfile.mkstemp(prefix=".hooks.json.", dir=config_path.parent)
     try:

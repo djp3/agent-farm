@@ -527,3 +527,14 @@ def test_the_app_server_is_told_this_version_and_asked_only_for_metadata(tmp_pat
     assert [m["method"] for m in sent] == ["initialize", "initialized", "thread/read"]
     assert sent[0]["params"]["clientInfo"]["version"] == (ROOT / "VERSION").read_text().strip()
     assert sent[2]["params"] == {"threadId": "thr_1", "includeTurns": False}
+
+
+def test_a_hooks_file_that_is_a_link_stays_one(tmp_path):
+    (tmp_path / "dotfiles").mkdir()
+    real, link = tmp_path / "dotfiles" / "codex-hooks.json", tmp_path / "hooks.json"
+    real.write_text('{"description": "mine"}')
+    link.symlink_to(real)
+    codex_status_hook.install_config("python3 main.py --codex-hook", link)
+    assert link.is_symlink() and "Stop" in json.loads(real.read_text())["hooks"]
+    codex_status_hook.remove_config(link)
+    assert link.is_symlink() and json.loads(real.read_text()) == {"description": "mine"}
