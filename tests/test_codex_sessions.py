@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
@@ -138,7 +140,7 @@ def test_exact_thread_metadata_maps_into_existing_instance_contract(monkeypatch)
     monkeypatch.setattr(codex_sessions, "_metadata_cache", {})
     monkeypatch.setattr(codex_sessions, "_app_server", lambda: fake)
     event = {"event": "PermissionRequest", "turn_id": "turn_1", "_received_ts": 200}
-    metadata = codex_sessions._read_metadata("thr_codex_1", 201)
+    metadata = codex_sessions._look_up("thr_codex_1", 201)
     inst = codex_sessions._as_instance("thr_codex_1", event, metadata, 201)
 
     assert fake.requested == ["thr_codex_1"]
@@ -243,6 +245,7 @@ def test_without_a_codex_to_ask_the_session_is_still_listed(monkeypatch):
     monkeypatch.setattr(codex_sessions, "_metadata_cache", {})
     monkeypatch.setattr(codex_sessions, "_server_retry_after", 0.0)
     monkeypatch.setattr(codex_sessions, "_read_events", lambda now: {"thr_codex_4": {"event": "Stop", "_received_ts": 100}})
+    assert codex_sessions._look_up("thr_codex_4", 101) is None
     [inst] = codex_sessions.snapshot(now=101)
     assert (inst.name, inst.status) == ("Codex session codex_4", "unknown")
 
@@ -391,11 +394,43 @@ def test_a_lookup_that_fails_keeps_the_title_codex_last_gave(monkeypatch):
     monkeypatch.setattr(codex_sessions, "_server_retry_after", 0.0)
     monkeypatch.setattr(codex_sessions, "_app_server", lambda: codex)
     step = codex_sessions.METADATA_TTL_S + 1
-    assert codex_sessions._read_metadata("thr_1", 0)["name"] == "acme-web-pr-98"
+    assert codex_sessions._look_up("thr_1", 0)["name"] == "acme-web-pr-98"
     codex.reply = TimeoutError()
-    assert codex_sessions._read_metadata("thr_1", step)["name"] == "acme-web-pr-98"
+    assert codex_sessions._look_up("thr_1", step)["name"] == "acme-web-pr-98"
     monkeypatch.setattr(codex_sessions, "_app_server", lambda: None)                 # put off, or not installed
-    assert codex_sessions._read_metadata("thr_1", 2 * step)["name"] == "acme-web-pr-98"
+    assert codex_sessions._look_up("thr_1", 2 * step)["name"] == "acme-web-pr-98"
     codex.reply = None                                                              # it answers: no such thread
     monkeypatch.setattr(codex_sessions, "_app_server", lambda: codex)
-    assert codex_sessions._read_metadata("thr_1", 3 * step) is None
+    assert codex_sessions._look_up("thr_1", 3 * step) is None
+
+
+def test_a_codex_that_does_not_answer_never_holds_up_the_refresh(tmp_path, monkeypatch):
+    asked, answer = threading.Event(), threading.Event()
+
+    class Slow:
+        proc = None
+
+        def metadata(self, session_id):
+            asked.set()
+            answer.wait(10)
+            return {"name": f"title of {session_id}", "cwd": "/repo"}
+
+    events = tmp_path / "events.jsonl"
+    events.write_text("".join(json.dumps({"session_id": f"thr_{n}", "event": "Stop", "received_at": _ts(100)}) + "\n"
+                              for n in range(50)))
+    monkeypatch.setattr(codex_sessions, "EVENTS_FILE", events)
+    monkeypatch.setattr(codex_sessions, "_metadata_cache", {})
+    monkeypatch.setattr(codex_sessions, "_app_server", lambda: slow)
+    slow = Slow()
+    started = time.monotonic()
+    rows = codex_sessions.snapshot(now=101)
+    assert time.monotonic() - started < 1
+    assert asked.wait(5)                                 # it is being asked, elsewhere
+    assert [i.status for i in rows] == ["unknown"] * 50
+    assert len(codex_sessions.snapshot(now=102)) == 50   # and the next refresh does not wait either
+    resolver = codex_sessions._resolver
+    answer.set()
+    resolver.join(10)
+    rows = codex_sessions.snapshot(now=103)
+    assert [(i.name, i.status) for i in rows] == [(f"title of thr_{n}", "idle") for n in range(50)]
+    assert codex_sessions._resolver is None              # nothing is due, so no thread is kept

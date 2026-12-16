@@ -39,6 +39,8 @@ _TERMINAL_SOURCES = {"cli", "exec"}      # a thread's source, when the command-l
 _lock = threading.RLock()
 _client: "AppServerClient | None" = None
 _metadata_cache: dict[str, tuple[float, dict | None]] = {}
+_wanted: dict[str, float] = {}         # the lookups still to make, {session id: the time asked at}
+_resolver: threading.Thread | None = None
 _server_retry_after = 0.0
 
 
@@ -256,6 +258,40 @@ def _session_ids(events: dict[str, dict], now: float) -> list[str]:
 
 
 def _read_metadata(session_id: str, now: float) -> dict | None:
+    """What Codex last said about the session, at once. The lookup itself is left to a thread of
+    its own when it is due: Codex can take seconds to answer, or never do, and the refresh that
+    asks here is the one that shows the Claude sessions too."""
+    global _resolver
+    cached = _metadata_cache.get(session_id)
+    if cached is None or now - cached[0] >= METADATA_TTL_S:
+        with _lock:
+            _wanted[session_id] = now
+            if _resolver is None:
+                _resolver = threading.Thread(target=_resolve_wanted, name="codex-titles", daemon=True)
+                _resolver.start()
+    return cached[1] if cached else None
+
+
+def _resolve_wanted() -> None:
+    """Make the lookups asked for, one after another, until there are none."""
+    global _resolver
+    while True:
+        with _lock:
+            if not _wanted:
+                _resolver = None
+                return
+            session_id = next(iter(_wanted))
+            now = _wanted.pop(session_id)
+        try:
+            _look_up(session_id, now)
+        except Exception:
+            old = _metadata_cache.get(session_id)          # asked again when that is due, not at once
+            _metadata_cache[session_id] = (now, old[1] if old else None)
+            log.exception("looking up a Codex session failed")
+
+
+def _look_up(session_id: str, now: float) -> dict | None:
+    """Ask Codex about the session, and wait for the answer."""
     global _client, _server_retry_after
     cached = _metadata_cache.get(session_id)
     if cached and now - cached[0] < METADATA_TTL_S:
@@ -311,6 +347,13 @@ def snapshot(now: float | None = None) -> list[Instance]:
             continue                        # over, and without a title: deleted, or never given one
         out.append(inst)
     return out
+
+
+def refresh_once() -> None:
+    """Look up every session now and wait for it (the collector's one-shot dump)."""
+    now = time.time()
+    for session_id in _session_ids(_read_events(now), now):
+        _look_up(session_id, now)
 
 
 def close() -> None:

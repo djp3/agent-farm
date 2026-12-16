@@ -982,6 +982,8 @@ STATUS_GLYPH = {
 if __name__ == "__main__":
     c = Collector()
     c.host.refresh_once()            # the app follows the host on a thread; the dump is one-shot
+    import codex_sessions
+    codex_sessions.refresh_once()    # and looks up Codex's titles on another
     for inst in c.snapshot():
         print(f"{STATUS_GLYPH.get(inst.status, '?')} [{inst.pid}] {inst.name or '(unnamed)'}  "
               f"{inst.project}{'@' + inst.branch if inst.branch else ''}  {inst.status} {fmt_age(inst.status_since)}  "
