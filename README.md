@@ -53,7 +53,7 @@ Codex Desktop sessions, on the Mac and on Linux, are opt-in and use local, user-
 lifecycle hooks. From a source checkout, run `.venv/bin/python main.py --install-codex-hooks`, then review and trust the
 agent-farm definition in Codex Desktop Settings > Hooks. The installer merges its marked handlers
 into `$CODEX_HOME/hooks.json` (or `~/.codex/hooks.json`) and preserves other hooks. It stores only
-session and turn IDs, event names, receipt times, and the source on `SessionStart`; it never stores
+session, turn and subagent IDs, event names, receipt times, and the source on `SessionStart`; it never stores
 prompt text, tool input, or transcript content. The local app-server resolves the title and working
 folder for each observed session ID without requesting conversation items. Team sharing uses the
 existing owner, title-pattern, and agent-grange flow. `busy` expires after 15 minutes, `waiting`
@@ -509,7 +509,7 @@ the tabs then and once a minute, and brings a tab forward over the same connecti
 Codex hooks provide lifecycle signals. `UserPromptSubmit`, `PreModelRequest` and `PostToolUse`
 mark a turn busy; `PermissionRequest` marks it waiting; `Stop` and `Interrupt` mark it idle; and
 `SessionEnd` marks it dead. `SessionStart` alone does not establish a state. After a permission
-request, the row stays waiting until another event or 30 minutes pass. A busy state expires after
+request, the row stays waiting until Codex makes its next model request, the turn ends, or 30 minutes pass. A busy state expires after
 15 minutes without another event. Expired or unresolved state is `unknown` locally and is never
 reported. After a resumed session, sharing stays suspended until a new event establishes a state.
 The documented app-server's `thread/read` resolves only the exact hook-observed session id to a

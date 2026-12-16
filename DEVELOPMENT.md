@@ -56,11 +56,11 @@ Codex sessions are opt-in. See the public [Codex session sharing guide](docs/cod
 for installation, hook trust, event states, privacy, verification, and removal. From a checkout,
 `.venv/bin/python main.py --install-codex-hooks` merges marked metadata-only handlers into the
 user `hooks.json`; `--print-codex-hooks` generates the installation-specific configuration and
-`--remove-codex-hooks` removes only agent-farm's handlers. The hook stores session ID, turn ID,
+`--remove-codex-hooks` removes only agent-farm's handlers. The hook stores session, turn and subagent ID,
 event, receipt time, and `SessionStart` source; app-server requests only `thread/read` metadata
 for observed IDs. The installed command names the events file, so from a checkout the hook, which
 Codex waits for on every event, loads nothing of agent-farm's; in the packaged app it is the core
-itself with `--codex-hook`, which loads `main.py` first. The events file is in the packaged app's settings folder
+itself with `--codex-hook`, which `main.py` handles before its other imports. The events file is in the packaged app's settings folder
 even from a checkout, since Codex has one set of hooks per user; `AGENT_FARM_CODEX_EVENTS_FILE`
 overrides it.
 
@@ -108,8 +108,8 @@ and Linux, and would move behind the interface then:
 - `grange._time_limit` bounds a slow pattern with `SIGALRM`
 - `main.AgentFarm.on_mount` quits on `SIGHUP` as well as `SIGTERM`
 - `grange` reads gh's login from `~/.config/gh` (`GH_CONFIG_DIR` overrides it)
-- `codex_status_hook.record` locks the events file with `fcntl`, and `codex_sessions` waits on
-  the app-server's pipe with `select`
+- `codex_status_hook.record` and `codex_sessions` lock the events file with `fcntl`, and the
+  latter waits on the app-server's pipe with `select`
 
 ## Linux development
 

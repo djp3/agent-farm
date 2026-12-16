@@ -5,7 +5,7 @@
 
 Codex runs this on every event and waits for it, so it imports nothing of agent-farm's: the
 installed command names the file to write. (The packaged app has no Python to run a script
-with: there the command is the app's own core with --codex-hook, which loads main.py first.)
+with: there the command is the app's own core with --codex-hook, which main.py sees to first.)
 A command installed without a file still works, and asks apppaths for it.
 """
 from __future__ import annotations
@@ -20,9 +20,10 @@ from pathlib import Path
 
 ALLOWED = {"SessionStart", "UserPromptSubmit", "PreModelRequest", "PermissionRequest",
            "PostToolUse", "Stop", "Interrupt", "SessionEnd"}
-MAX_INPUT_BYTES = 64 * 1024
 HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreModelRequest", "PermissionRequest",
                "PostToolUse", "Stop", "Interrupt", "SessionEnd")
+TRIM_OVER_BYTES = 4 * 1024 * 1024      # an events file larger than this loses its oldest rows,
+TRIM_TO_BYTES = 2 * 1024 * 1024        # down to this many bytes: as much as codex_sessions reads
 HOOK_MARKER = "Reporting Codex session state to agent-farm"
 
 
@@ -34,33 +35,32 @@ def record(event: object, path: Path) -> bool:
     if name not in ALLOWED or not isinstance(session_id, str) or not session_id:
         return False
     turn_id = event.get("turn_id")
+    agent_id = event.get("agent_id")            # set when the event is a subagent's
     source = event.get("source")
     row = {
         "session_id": session_id,
         "turn_id": turn_id if isinstance(turn_id, str) else None,
+        "agent_id": agent_id if isinstance(agent_id, str) else None,
         "event": name,
         "source": source if name == "SessionStart" and isinstance(source, str) else None,
         "received_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        os.write(fd, (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"))
-    finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_APPEND | os.O_RDWR, 0o600), "a+b") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)           # until it closes
+        f.write((json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"))
+        f.flush()
+        if f.seek(0, os.SEEK_END) > TRIM_OVER_BYTES:
+            f.seek(-TRIM_TO_BYTES, os.SEEK_END)
+            f.readline()                        # the rest of a row cut in two
+            recent = f.read()
+            f.truncate(0)                       # in place: a hook waiting for the lock has this file open
+            f.write(recent)
     return True
 
 
 def _is_agent_farm_handler(handler: object) -> bool:
-    if not isinstance(handler, dict):
-        return False
-    if handler.get("statusMessage") == HOOK_MARKER:
-        return True
-    command = handler.get("command")
-    return (isinstance(command, str) and "codex-hook-pilot" in command
-            and "codex_status_hook.py" in command)
+    return isinstance(handler, dict) and handler.get("statusMessage") == HOOK_MARKER
 
 
 def install_config(command: str, config_path: Path | None = None) -> Path:
@@ -132,6 +132,7 @@ def remove_config(config_path: Path | None = None) -> Path:
 
 
 def _write_config(config_path: Path, config: dict) -> None:
+    config_path = config_path.resolve()         # a link (into a dotfiles repo, say) stays a link
     content = (json.dumps(config, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     fd, temp_name = tempfile.mkstemp(prefix=".hooks.json.", dir=config_path.parent)
     try:
@@ -161,10 +162,7 @@ def hook_config(command: str) -> dict:
 
 def main(events_file: str = "") -> int:
     try:
-        raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
-        if len(raw) > MAX_INPUT_BYTES:
-            return 0
-        event = json.loads(raw)
+        event = json.loads(sys.stdin.buffer.read())     # all of it: prompts and tool output can be large
         if not events_file:
             from apppaths import codex_events_file
             events_file = str(codex_events_file())

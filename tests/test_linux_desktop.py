@@ -474,3 +474,50 @@ def test_linux_collector_passes_registry_start_time_and_session_name_to_focus(mo
     assert calls == [(77, "/dev/pts/7", "orchard", 1234.5, "agent-farm")]
     app = collector.Instance(pid=78, entrypoint="claude-desktop")
     assert collector.Collector().focus_instance(app, "app") == (False, "Claude Desktop focus is unavailable on Linux")
+
+
+def test_a_window_title_that_is_not_text_does_not_stop_the_window_list(monkeypatch):
+    """Titles come from every program on the desktop; one can be cut in the middle of a character."""
+    real = subprocess.run
+    raw = b"0x01  0  100  host  caf\xc3\n0x02  0  200  host  orchard\n"
+    code = f"import sys; sys.stdout.buffer.write({raw!r})"
+    monkeypatch.setattr(linux_desktop.subprocess, "run",
+                        lambda command, **kw: real([sys.executable, "-c", code], **kw))
+    assert linux_desktop._window_list() == [("0x01", 100, "caf\ufffd"), ("0x02", 200, "orchard")]
+
+
+@pytest.mark.parametrize("frozen, env, expected", [
+    (True, {"LD_LIBRARY_PATH": "/app/_internal"}, None),
+    (True, {"LD_LIBRARY_PATH": "/app/_internal", "LD_LIBRARY_PATH_ORIG": "/opt/mine"}, "/opt/mine"),
+    (True, {}, None),
+    (False, {"LD_LIBRARY_PATH": "/opt/mine"}, "/opt/mine"),          # from a checkout it is the user's own
+])
+def test_programs_the_packaged_app_starts_use_the_systems_libraries(frozen, env, expected):
+    code = (f"import os, sys; sys.frozen = {frozen}; import linux_desktop\n"
+            "print(os.environ.get('LD_LIBRARY_PATH'), 'LD_LIBRARY_PATH_ORIG' in os.environ)")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          cwd=Path(linux_desktop.__file__).parent, env={"PATH": "/usr/bin:/bin", **env})
+    assert done.stdout.strip() == f"{expected} False", done.stderr
+
+
+def test_a_shell_left_in_the_sessions_folder_is_not_taken_for_the_session(monkeypatch):
+    """Whichever terminal it is: the windows compared are only those the session's terminal owns."""
+    class Process:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def parents(self):
+            return [Process(3439)] if self.pid == 100 else []
+
+        def cwd(self):
+            return "/srv/orchard"
+
+        def exe(self):
+            return "/usr/bin/xfce4-terminal"
+
+    monkeypatch.setattr(linux_desktop.psutil, "Process", Process)
+    windows = [("0x01", 3439, "✳ orchard"), ("0x02", 3439, "me@host: /srv/orchard"), ("0x03", 9000, "✳ orchard")]
+    monkeypatch.setattr(linux_desktop, "_window_list", lambda: windows)
+    assert linux_desktop._focus_windows(100, "orchard") == ["0x01"]
+    windows[0] = ("0x01", 3439, "something else")        # no window has its name: the folder then
+    assert linux_desktop._focus_windows(100, "orchard") == ["0x02"]

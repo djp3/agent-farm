@@ -12,13 +12,20 @@ Instances are ordered by the Ordering chosen in Settings (see ordering.py); `--o
 """
 from __future__ import annotations
 
+import sys
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--codex-hook"]:
+    # The packaged app's Codex hook: `agent-farm-core --codex-hook EVENTS_FILE`. Codex runs it on
+    # every event and waits for it, so it is done before any of the imports below.
+    from codex_status_hook import main as codex_hook
+    sys.exit(codex_hook(*sys.argv[2:3]))
+
 import asyncio
 import logging
 import os
 import re
 import shlex
 import signal
-import sys
 import time
 from collections import Counter
 from dataclasses import dataclass
@@ -435,7 +442,7 @@ def row_glyphs(i: Instance) -> list[tuple[str, str]]:
     """What a head row shows in the strip column: the desktop-app marker, then its agents.
     Keeping the marker in that column lines it up with the tallies on every row instead of
     trailing the name."""
-    return ([APP_MARK] if i.is_app or i.is_codex else []) + agent_glyphs(i.agents)
+    return ([APP_MARK] if i.is_app or i.is_codex_app else []) + agent_glyphs(i.agents)
 
 
 def strip_column_width(instances: list[Instance]) -> int:
@@ -708,8 +715,10 @@ def detail_text(obj, now: float) -> Text:
            look_of(i).icon)
         if i.is_app:
             kv("where", "Claude desktop app  (o brings the app forward)", "cyan")
-        elif i.is_codex:
+        elif i.is_codex_app:
             kv("where", "Codex Desktop session  (o brings the app forward)", "cyan")
+        elif i.is_codex:
+            kv("where", "Codex in a terminal", "cyan")
         kv("cwd", i.cwd or "(unknown)")
         if i.git and i.git.get("error") == "no git":
             kv("git", f"git not found: {desktop.current().git_install_hint}", "yellow")
@@ -730,6 +739,8 @@ def detail_text(obj, now: float) -> Text:
             kv("git", line, "cyan")
         else:
             kv("git", "not a git repository", "dim")
+        if i.is_codex:                      # its hooks tell no more than this
+            return out
         effort = i.transcript.effort if i.transcript else ""
         kv("model", i.model + (f" · {effort} effort" if effort else ""))
         kv("started", fmt_age(i.started_at, now) + " ago")
@@ -852,7 +863,7 @@ def fleet_working(instances: list[Instance]) -> bool:
 
 
 def window_title(instances: list[Instance]) -> str:
-    n = sum(1 for i in instances if i.alive and i.status not in ("idle", "shell"))
+    n = sum(1 for i in instances if i.alive and i.status in ("busy", "waiting"))
     return f"{WINDOW_TITLE} {CHICKEN * n}" if n else WINDOW_TITLE
 
 
@@ -2676,7 +2687,7 @@ class AgentFarm(App):
         if not isinstance(inst, Instance):
             return
         # a Codex session has no process of its own here, so its pid is only a row key
-        where = ("Codex app" if inst.is_codex else
+        where = ("Codex app" if inst.is_codex_app else "Codex in a terminal" if inst.is_codex else
                  f"pid {inst.pid}, " + ("Claude app" if inst.is_app else "tty " + (inst.tty or "?")))
         label = f"{inst.name or inst.pid} ({where})"
         log.info("focus requested for %s -> %s", label, self.collector.host.target(inst))
@@ -2685,7 +2696,11 @@ class AgentFarm(App):
     @work(thread=True, group="focus")
     def _focus_in_background(self, inst: Instance, label: str) -> None:
         """Bringing a session forward can wait seconds on its host; never on the thread that draws."""
-        ok, why = self.collector.focus_instance(inst, label)
+        try:
+            ok, why = self.collector.focus_instance(inst, label)
+        except Exception as e:              # an exception that leaves a worker ends the app
+            log.exception("focus %s raised", label)
+            ok, why = False, repr(e)
         if ok:
             log.info("focus succeeded for %s", label)
             msg = ("brought Codex Desktop forward" if inst.is_codex else
@@ -2702,7 +2717,6 @@ if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser(description=f"Monitor agent sessions on {desktop.current().this_machine}.")
     env = os.environ
-    ap.add_argument("--codex-hook", nargs="?", const="", metavar="EVENTS_FILE", help=argparse.SUPPRESS)
     hook_action = ap.add_mutually_exclusive_group()
     hook_action.add_argument("--install-codex-hooks", action="store_true",
                              help="add metadata-only Codex hooks to the user hooks.json (Codex will ask you to review them)")
@@ -2717,9 +2731,6 @@ if __name__ == "__main__":
                     default=(env.get("AGENT_FARM_USAGE") or env.get("CLAUDE_MONITOR_USAGE") or "") not in ("", "0", "false"),
                     help="start with the usage panel shown (default: the saved setting)")
     args = ap.parse_args()
-    if args.codex_hook is not None:
-        from codex_status_hook import main as codex_hook_main
-        sys.exit(codex_hook_main(args.codex_hook))
     if args.install_codex_hooks or args.remove_codex_hooks or args.print_codex_hooks:
         from codex_status_hook import hook_config, install_config, remove_config
         hook = (["--codex-hook"] if getattr(sys, "frozen", False)

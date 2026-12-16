@@ -1,6 +1,7 @@
 """Shared test setup."""
 import pytest
 
+import codex_sessions
 import collector
 import grange
 
@@ -22,6 +23,13 @@ def no_real_settings(monkeypatch, tmp_path):
     names its own file with monkeypatch.setenv still gets that one."""
     monkeypatch.setenv("AGENT_FARM_SETTINGS", str(tmp_path / "settings.json"))
     monkeypatch.delenv("CLAUDE_MONITOR_SETTINGS", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_real_codex(monkeypatch, tmp_path):
+    """An app started in a test never lists the Codex sessions of whoever runs it, nor starts
+    their codex to ask for the titles."""
+    monkeypatch.setattr(codex_sessions, "EVENTS_FILE", tmp_path / "no-codex-events.jsonl")
 
 
 @pytest.fixture(autouse=True)

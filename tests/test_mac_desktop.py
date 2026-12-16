@@ -629,8 +629,13 @@ def test_a_codex_session_brings_the_chatgpt_app_forward_not_an_iterm2_tab(monkey
     assert ran == [[mac_desktop.OPEN, "-a", str(tmp_path)]]
 
     monkeypatch.setattr(mac_desktop, "CODEX_APP", tmp_path / "missing.app")
+    monkeypatch.setattr(mac_desktop.Path, "home", lambda: tmp_path)
     assert mac_desktop.ITermHost().focus(inst, "orchard") == (False, "Codex Desktop app not found")
     assert len(ran) == 1                                 # nothing is opened when the app is not there
+    own = tmp_path / "Applications" / "missing.app"
+    own.mkdir(parents=True)
+    assert mac_desktop.ITermHost().focus(inst, "orchard") == (True, "")
+    assert ran[1:] == [[mac_desktop.OPEN, "-a", str(own)]]
 
 
 def test_find_codex_prefers_the_chatgpt_apps_own_then_the_command_line_tools(monkeypatch, tmp_path):

@@ -19,6 +19,10 @@ local agent-farm process.
   enabled in agent-farm, a GitHub owner must be available, and an enabled name pattern must match
   the Codex session title. Local Codex status works without team reporting.
 
+Codex's hooks belong to the user, not to one app, so sessions of the command-line `codex` are listed
+too. They are marked as running in a terminal, and `o` cannot bring them forward: Codex does not say
+which terminal that is.
+
 ## Install the hooks
 
 The installer merges agent-farm's marked handlers into the user-level Codex hooks file. It
@@ -87,11 +91,11 @@ fields, but agent-farm stores only these fields in `codex-events.jsonl`, in
 `~/.config/agent-farm`) on Linux:
 
 - the exact Codex session ID;
-- the turn ID, when present;
+- the turn ID, when present, and the subagent's ID when the event is a subagent's;
 - the hook event name and local receipt time;
 - the session source on `SessionStart` only.
 
-A new event file is created with owner-only permissions; the hook does not change permissions on
+The file is trimmed to its most recent 2 MB when it passes 4 MB. A new event file is created with owner-only permissions; the hook does not change permissions on
 an existing file. It does not store prompt text, tool arguments, working-folder paths, or transcript
 content. agent-farm asks the local app-server
 for the title and working folder of the exact observed session ID; it does not request turns or
@@ -105,10 +109,11 @@ transcript items. The working folder is local metadata and is not sent to agent-
 | `PermissionRequest` | `waiting` |
 | `Stop`, `Interrupt` | `idle` |
 | `SessionEnd` | `dead` |
-| `SessionStart` | Does not establish a state; the session remains `unknown` until another event |
+| `SessionStart` | Does not establish a state; the session remains `unknown` until another event. After Codex compacts a conversation, the state stays what it was |
 
 A busy state becomes `unknown` after 15 minutes without another event. Waiting remains until
-another event or 30 minutes pass. Missing, invalid, expired, or unresolved state is `unknown`
+Codex goes on (its next model request, or the end of the turn) or 30 minutes pass: another tool
+finishing meanwhile does not mean that yours was approved. Missing, invalid, expired, or unresolved state is `unknown`
 locally and is not shared.
 
 `SessionEnd` means the Codex main-thread session ended. Codex can send it when a conversation is
@@ -117,6 +122,8 @@ connected client. Leaving a conversation or unsubscribing does not end it immedi
 mean the pull request or coding task is complete. After a session resumes, agent-farm keeps it
 local as `unknown` until a later event establishes a reliable state.
 See the official [SessionEnd event documentation](https://developers.openai.com/codex/hooks#sessionend).
+
+A session leaves the list 10 minutes after it ended, or after a day without any event.
 
 ## Share a session with the team
 
@@ -137,8 +144,8 @@ No code change to agent-grange, agent-frolic, or agent-grange-viz is needed for 
 
 - Create a Codex Desktop session and submit a prompt. It should appear locally with its Codex
   title and `busy` state. When the turn stops, it should become `idle`.
-- If you request an approval, it should show `waiting` until another event arrives or the
-  30-minute limit is reached.
+- If you request an approval, it should show `waiting` until you answer it and its tool is done, or
+  the 30-minute limit is reached.
 - Confirm that a session with an enabled matching title pattern appears in agent-grange with
   your owner, the session title, and the current state.
 - End or archive a test session to observe `dead`. Resume it and confirm that it remains

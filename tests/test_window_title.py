@@ -88,3 +88,9 @@ def test_the_mac_apps_default_title_reads_like_the_monitors():
     before_version, without_version = swift_default_title()
     assert main.title_for("0.9.1") == f"{before_version}0.9.1"
     assert main.title_for("") == without_version
+
+
+def test_a_session_whose_state_is_not_known_is_not_counted():
+    """A Codex session is unknown until it says something, and again when it has been silent."""
+    assert main.CHICKEN not in main.window_title([inst(1, "unknown"), inst(2, "idle")])
+    assert main.window_title([inst(1, "unknown"), inst(2, "busy"), inst(3, "waiting")]).count(main.CHICKEN) == 2

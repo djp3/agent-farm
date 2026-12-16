@@ -7,19 +7,20 @@ desktop.py.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 import hashlib
 import json
 import logging
 import os
 import atexit
+import fcntl
 import select
 import subprocess
 import threading
 import time
 
 import desktop
-from apppaths import codex_events_file
+from apppaths import app_version, codex_events_file
 from collector import Instance, clean_text
 
 log = logging.getLogger("agent_farm.codex")
@@ -28,15 +29,19 @@ METADATA_TTL_S = 20.0
 EVENT_TAIL_BYTES = 2 * 1024 * 1024
 BUSY_TTL_S = 15 * 60
 WAITING_TTL_S = 30 * 60
+ENDED_KEEP_S = 10 * 60          # how long a session that ended is still listed
+QUIET_KEEP_S = 24 * 3600       # and one that says nothing: Codex may have gone without a SessionEnd
 EVENTS_FILE = codex_events_file()
-PILOT_EVENTS_FILE = EVENTS_FILE.with_name("codex-hook-pilot.jsonl")
 
 _BUSY_EVENTS = {"UserPromptSubmit", "PreModelRequest", "PostToolUse"}
 _IDLE_EVENTS = {"Stop", "Interrupt"}
 _ALLOWED_EVENTS = _BUSY_EVENTS | _IDLE_EVENTS | {"SessionStart", "PermissionRequest", "SessionEnd"}
+_TERMINAL_SOURCES = {"cli", "exec"}      # a thread's source, when the command-line tool started it
 _lock = threading.RLock()
 _client: "AppServerClient | None" = None
 _metadata_cache: dict[str, tuple[float, dict | None]] = {}
+_wanted: dict[str, float] = {}         # the lookups still to make, {session id: the time asked at}
+_resolver: threading.Thread | None = None
 _server_retry_after = 0.0
 
 
@@ -60,7 +65,7 @@ class AppServerClient:
         self.buffer.clear()
         response_id = 0
         self.proc.stdin.write((json.dumps({"method": "initialize", "id": response_id, "params": {
-            "clientInfo": {"name": "agent_farm", "title": "agent-farm", "version": "0.2.38"},
+            "clientInfo": {"name": "agent_farm", "title": "agent-farm", "version": app_version() or "unknown"},
             "capabilities": {"experimentalApi": False},
         }}) + "\n").encode())
         self.proc.stdin.flush()
@@ -173,41 +178,92 @@ def _parse_time(value: object) -> float | None:
         return None
 
 
-def _read_events(now: float | None = None) -> dict[str, dict]:
-    """Read recent metadata-only hook events; malformed rows are ignored fail-closed."""
-    now = time.time() if now is None else now
-    latest: dict[str, dict] = {}
-    for path in (PILOT_EVENTS_FILE, EVENTS_FILE):
+class _Events:
+    """The events file, followed: each read takes in only what was written since the last one.
+    The hook trims the file in place now and then, so what comes before the place reached is
+    compared with what was there; when it is not the same, the file is read afresh."""
+
+    def __init__(self, path):
+        self.path = path
+        self.latest: dict[str, dict] = {}       # each session's last event
+        self.offset = 0
+        self.before = b""                       # the bytes just before the offset
+
+    def read(self, now: float) -> dict[str, dict]:
         try:
-            with path.open("rb") as f:
-                f.seek(0, os.SEEK_END)
-                size = f.tell()
-                f.seek(max(0, size - EVENT_TAIL_BYTES))
-                raw = f.read(EVENT_TAIL_BYTES)
-            if size > EVENT_TAIL_BYTES:
-                first_newline = raw.find(b"\n")
-                raw = raw[first_newline + 1:] if first_newline >= 0 else b""
+            with self.path.open("rb") as f:
+                fcntl.flock(f, fcntl.LOCK_SH)   # never while the hook is trimming it
+                size = f.seek(0, os.SEEK_END)
+                f.seek(self.offset - len(self.before))
+                if (size < self.offset or f.read(len(self.before)) != self.before
+                        or not self.offset and size > EVENT_TAIL_BYTES):
+                    self.latest, self.before = {}, b""
+                    self.offset = max(0, size - EVENT_TAIL_BYTES)
+                    f.seek(self.offset)
+                    if self.offset:
+                        self.offset += len(f.readline())        # the rest of a row cut in two
+                raw = f.read(size - self.offset)
         except OSError:
-            continue
-        for line in raw.splitlines():
-            try:
-                event = json.loads(line)
-            except (ValueError, UnicodeDecodeError):
-                continue
-            if not isinstance(event, dict):
-                continue
-            sid, name = event.get("session_id"), event.get("event")
-            received = _parse_time(event.get("received_at"))
-            if not isinstance(sid, str) or not sid or name not in _ALLOWED_EVENTS:
-                continue
-            invalid_time = received is None
-            received = now if invalid_time else received
-            prior = latest.get(sid)
-            if prior is None or received >= prior["_received_ts"]:
-                latest[sid] = {"event": name, "turn_id": event.get("turn_id"),
-                               "source": event.get("source"), "received_at": event["received_at"],
-                               "_received_ts": received, "_invalid_time": invalid_time}
-    return latest
+            self.__init__(self.path)            # gone, so are its sessions
+            return self.latest
+        raw = raw[:raw.rfind(b"\n") + 1]        # a row still being written is for the next read
+        if raw:
+            self.offset += len(raw)
+            self.before = (self.before + raw)[-256:]
+            for line in raw.splitlines():
+                self._take(line, now)
+        return self.latest
+
+    def _take(self, line: bytes, now: float) -> None:
+        """The hook appends under a lock, so a later row is a later event, whatever its time
+        says: the clock can be set back, and a time that cannot be read says nothing. Malformed
+        rows are ignored fail-closed."""
+        try:
+            event = json.loads(line)
+        except (ValueError, UnicodeDecodeError):
+            return
+        if not isinstance(event, dict):
+            return
+        sid, name = event.get("session_id"), event.get("event")
+        received = _parse_time(event.get("received_at"))
+        if not isinstance(sid, str) or not sid or not isinstance(name, str) or name not in _ALLOWED_EVENTS:
+            return
+        prior = self.latest.get(sid)
+        if name == "SessionStart" and event.get("source") == "compact" and prior:
+            return                              # Codex shortened the conversation; the turn goes on
+        invalid_time = received is None
+        received = now if invalid_time else received
+        self.latest[sid] = {"event": name, "turn_id": event.get("turn_id"),
+                            "_approvals": _approvals_after(prior["_approvals"] if prior else {}, event, received),
+                            "source": event.get("source"),
+                            "_received_ts": received, "_invalid_time": invalid_time}
+
+
+_events: _Events | None = None
+
+
+def _read_events(now: float | None = None) -> dict[str, dict]:
+    """Each session's last event among the recent ones."""
+    global _events
+    if _events is None or _events.path != EVENTS_FILE:
+        _events = _Events(EVENTS_FILE)
+    return _events.read(time.time() if now is None else now)
+
+
+def _approvals_after(approvals: dict[str, float], event: dict, received: float) -> dict[str, float]:
+    """The approvals still asked for after this event: {agent: when}, "" for the main agent.
+    Tools run side by side, so one finishing (PostToolUse) does not say that another was
+    approved. An agent's next model request does: Codex makes it once all its tools are done.
+    Anything else of the main agent's (a prompt, the turn's end) leaves nothing to approve."""
+    name, agent = event["event"], event.get("agent_id")
+    agent = agent if isinstance(agent, str) else ""
+    if name == "PermissionRequest":
+        return {**approvals, agent: received}
+    if name == "PostToolUse":
+        return approvals
+    if name == "PreModelRequest" or agent:
+        return {a: t for a, t in approvals.items() if a != agent}
+    return {}
 
 
 def _event_status(event: dict, now: float) -> tuple[str, float]:
@@ -215,6 +271,9 @@ def _event_status(event: dict, now: float) -> tuple[str, float]:
     age = now - since
     if event.get("_invalid_time") or age < -300:
         return "unknown", since
+    asked = [t for t in event.get("_approvals", {}).values() if now - t <= WAITING_TTL_S]
+    if asked:
+        return "waiting", min(asked)
     if name in _BUSY_EVENTS:
         return ("unknown" if age > BUSY_TTL_S else "busy"), since
     if name == "PermissionRequest":
@@ -226,17 +285,53 @@ def _event_status(event: dict, now: float) -> tuple[str, float]:
     return "unknown", since
 
 
-def _session_ids(events: dict[str, dict]) -> list[str]:
-    return list(events)
+def _session_ids(events: dict[str, dict], now: float) -> list[str]:
+    """The sessions still worth a row."""
+    return [sid for sid, e in events.items()
+            if now - e["_received_ts"] <= (ENDED_KEEP_S if e["event"] == "SessionEnd" else QUIET_KEEP_S)]
 
 
 def _read_metadata(session_id: str, now: float) -> dict | None:
+    """What Codex last said about the session, at once. The lookup itself is left to a thread of
+    its own when it is due: Codex can take seconds to answer, or never do, and the refresh that
+    asks here is the one that shows the Claude sessions too."""
+    global _resolver
+    cached = _metadata_cache.get(session_id)
+    if cached is None or now - cached[0] >= METADATA_TTL_S:
+        with _lock:
+            _wanted[session_id] = now
+            if _resolver is None:
+                _resolver = threading.Thread(target=_resolve_wanted, name="codex-titles", daemon=True)
+                _resolver.start()
+    return cached[1] if cached else None
+
+
+def _resolve_wanted() -> None:
+    """Make the lookups asked for, one after another, until there are none."""
+    global _resolver
+    while True:
+        with _lock:
+            if not _wanted:
+                _resolver = None
+                return
+            session_id = next(iter(_wanted))
+            now = _wanted.pop(session_id)
+        try:
+            _look_up(session_id, now)
+        except Exception:
+            old = _metadata_cache.get(session_id)          # asked again when that is due, not at once
+            _metadata_cache[session_id] = (now, old[1] if old else None)
+            log.exception("looking up a Codex session failed")
+
+
+def _look_up(session_id: str, now: float) -> dict | None:
+    """Ask Codex about the session, and wait for the answer."""
     global _client, _server_retry_after
     cached = _metadata_cache.get(session_id)
     if cached and now - cached[0] < METADATA_TTL_S:
         return cached[1]
     client = _app_server()
-    metadata = None
+    metadata = cached[1] if cached else None    # what it last said, when it cannot say now
     if client:
         try:
             metadata = client.metadata(session_id)
@@ -263,11 +358,13 @@ def _as_instance(session_id: str, event: dict, thread: dict | None, now: float) 
     if not isinstance(cwd, str):
         cwd = ""
     visible_state = state if thread and name else "unknown"
+    source = thread.get("source") if isinstance(thread, dict) else None     # a string, or an object for some
+    in_terminal = isinstance(source, str) and source in _TERMINAL_SOURCES
     short_id = session_id[-8:].lstrip("_-") or session_id[-8:]
     return Instance(
         pid=_synthetic_pid(session_id), session_id=session_id,
         name=name or f"Codex session {short_id}", cwd=cwd,
-        kind="codex", entrypoint="codex-desktop", started_at=None,
+        kind="codex", entrypoint="codex-cli" if in_terminal else "codex-desktop", started_at=None,
         status=visible_state, status_since=status_since, alive=visible_state != "dead",
     )
 
@@ -277,10 +374,20 @@ def snapshot(now: float | None = None) -> list[Instance]:
     now = time.time() if now is None else now
     events = _read_events(now)
     out = []
-    for session_id in _session_ids(events):
+    for session_id in _session_ids(events, now):
         thread = _read_metadata(session_id, now)
-        out.append(_as_instance(session_id, events[session_id], thread, now))
+        inst = _as_instance(session_id, events[session_id], thread, now)
+        if events[session_id]["event"] == "SessionEnd" and inst.status == "unknown":
+            continue                        # over, and without a title: deleted, or never given one
+        out.append(inst)
     return out
+
+
+def refresh_once() -> None:
+    """Look up every session now and wait for it (the collector's one-shot dump)."""
+    now = time.time()
+    for session_id in _session_ids(_read_events(now), now):
+        _look_up(session_id, now)
 
 
 def close() -> None:
