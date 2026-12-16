@@ -1,0 +1,5 @@
+# Needed only to run the tests. requirements-test.lock is made from this with pip-compile, and
+# installed with --require-hashes after requirements.lock (see DEVELOPMENT.md); the constraint
+# keeps what the two share at the versions already in requirements.lock.
+-c requirements.lock
+pytest==9.2.0

@@ -25,7 +25,7 @@ CORE=dist/python/agent-farm-core/agent-farm-core
 for tool in dpkg-deb install cp mktemp; do
     command -v "$tool" >/dev/null || { echo "required package tool not found: $tool" >&2; exit 1; }
 done
-[ -x "$PY" ] || { echo "no Python at $PY; create the project virtualenv and install requirements.lock" >&2; exit 1; }
+[ -x "$PY" ] || { echo "no Python at $PY; make it with: python3.14 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.lock" >&2; exit 1; }
 [ -s requirements.lock ] || { echo "requirements.lock is missing or empty" >&2; exit 1; }
 
 "$PY" scripts/check_requirements.py requirements.txt requirements-build.txt
@@ -51,11 +51,11 @@ mkdir -p \
 cp -a dist/python/agent-farm-core/. "$ROOT/usr/lib/agent-farm/core/"
 install -m 755 linux/agent_farm.py "$ROOT/usr/lib/agent-farm/linux/agent_farm.py"
 install -m 644 VERSION "$ROOT/usr/lib/agent-farm/VERSION"
-install -m 644 linux/agent-farm.desktop "$ROOT/usr/share/applications/agent-farm.desktop"
-install -m 644 macos/Resources/rooster.png \
+install -m 644 linux/net.djp3.agent-farm.desktop "$ROOT/usr/share/applications/net.djp3.agent-farm.desktop"
+install -m 644 resources/rooster.png \
     "$ROOT/usr/share/icons/hicolor/512x512/apps/agent-farm.png"
 install -m 644 LICENSE "$ROOT/usr/share/doc/agent-farm/copyright"
-install -m 644 macos/Resources/NOTICE-noto-emoji.txt \
+install -m 644 resources/NOTICE-noto-emoji.txt \
     "$ROOT/usr/share/doc/agent-farm/NOTICE-noto-emoji.txt"
 sed "s/__VERSION__/$VERSION/g" packaging/debian/control > "$ROOT/DEBIAN/control"
 

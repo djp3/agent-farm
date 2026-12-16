@@ -12,28 +12,36 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 | path | what |
 |------|------|
 | `main.py` | the Textual app: tree, detail pane, expiring pane, fleet line, usage panel, settings screen |
-| `collector.py` | the passive data layer: registry, transcripts, subagents, the shells under each session, git, and the iTerm2 tab map over one Python API connection that follows iTerm2's layout announcements (`it2` only as a focus fallback); `python collector.py` prints a one-shot dump |
+| `collector.py` | the passive data layer: registry, transcripts, subagents, the shells under each session, and git; which tab or window holds a session comes from the platform's session host; `python collector.py` prints a one-shot dump |
+| `desktop.py` | the platform interface: `Desktop` (where the packaged app keeps its files, which git, where Claude Code keeps its sign-in, the window's wording) and `SessionHost` (what sessions run in, and bringing one forward); `current()` picks this computer's. See [Platforms](#platforms) |
+| `mac_desktop.py` | the Mac's side: the iTerm2 tab map over one Python API connection that follows iTerm2's layout announcements (`it2` only as a focus fallback), the Claude app, the Keychain, `~/Library`, Homebrew's or Apple's git |
+| `linux_desktop.py` | Linux's side: best-effort X11 window focus (`wmctrl`, `xprop`), the credentials file, the XDG folders, git (apt's, then `/usr/local`'s) |
+| `helpers.py` | the few helpers the collector shares with the platform modules |
 | `usage.py` | incremental transcript scanner behind the usage panel: daily tokens and cost, and when each agent was running over the last day, background commands included |
 | `projects.py` | which project a folder belongs to: its git repo (worktrees merged, clones merged by origin), else the folder its session started in |
 | `expiring.py` | the sessions Claude Code's 30-day cleanup deletes next (by file modification time, as Claude Code judges them), and keep: the app's one write, which sets those times to now |
-| `limits.py` | plan limits (the `/usage` windows) from Anthropic's OAuth usage endpoint; macOS reads the Claude Code sign-in from Keychain with its credentials-file fallback, Linux reads the credentials file; opt-in, via system `curl` |
+| `limits.py` | plan limits (the `/usage` windows) from Anthropic's OAuth usage endpoint, with the Claude Code sign-in from the platform's store (the Mac's Keychain; Linux has none) and then the credentials file; opt-in, via system `curl` |
 | `ordering.py` | the orderings; an `Ordering` is a tuple of `Tier`s, each with a `match` predicate and a sort `key`; add one and append it to `ORDERINGS` |
 | `settings.py` | persisted settings; a new setting is a dataclass field with a default |
 | `grange.py` | reporting to agent-grange: which sessions go (the patterns from the settings, `reported(name, patterns)`, and `samples(pattern)`, which draws strings a pattern matches from Python's own parse of it), `report()` for the entries, `Reporter` for when a push is due, `History` for when reporting was on and how the grange answered (the band under agents at work), and `put_farm()`, the `PUT /v1/farm` to the grange on this Mac. The contract is agent-grange's `docs/requirements.md`, sections 4.1 and 5.1 |
-| `apppaths.py` | where logs and settings live: next to the code from a checkout, under `~/Library` on macOS, or under XDG config/state directories on Linux |
+| `apppaths.py` | where logs and settings live: next to the code from a checkout, else where the platform says (`~/Library` on the Mac, the XDG config and state folders on Linux) |
 | `supervisor.py`, `supervisor.sh` | development runner that restarts `main.py` when a `.py` file changes |
 | `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentFarm`, `Info.plist`) |
-| `packaging/` | the PyInstaller spec and the hardened-runtime entitlements for the Python side |
-| `scripts/` | `build_app.sh`, `sign_app.sh`, `release.sh`, `sparkle_tools.sh`, `make_icon.swift` |
+| `linux/` | the GTK/VTE host app (`agent_farm.py`, run by the system's `python3`) and its desktop entry |
+| `resources/` | what both apps carry: the icon's rooster artwork and its license notice |
+| `packaging/` | the PyInstaller spec, shared by both platforms; `macos/` the hardened-runtime entitlements for the Python side, `debian/` the Debian package's control file |
+| `scripts/` | `build_app.sh`, `sign_app.sh`, `release.sh`, `sparkle_tools.sh`, `make_icon.swift`; `build_deb.sh` for Linux; `check_requirements.py`, which both builds run first |
 | `.github/workflows/release.yml` | the same release, run on GitHub's macOS runner |
-| `.github/workflows/linux-ci.yml` | Linux tests and Debian package build on Ubuntu 24.04 |
+| `.github/workflows/macos-ci.yml` | on every pull request: the tests, and an ad-hoc-signed build of the app, on GitHub's macOS runner |
+| `.github/workflows/linux-ci.yml` | on every pull request: the tests, and the Debian package build, on Ubuntu 24.04 |
 | `VERSION` | the single source of the version number |
 
 ## Running from source
 
     python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+    .venv/bin/pip install --require-hashes -r requirements-test.lock   # pytest, for the tests
     ./supervisor.sh                  # runs main.py and hot-reloads it on any .py change
-    .venv/bin/python -m pytest       # the test suite (pytest is not in the requirements)
+    .venv/bin/python -m pytest       # the test suite
     .venv/bin/python main.py         # plain run
     .venv/bin/python main.py --usage --order activity   # one-run overrides of the saved settings
 
@@ -51,6 +59,42 @@ captured, because Textual draws on stderr; crashes are logged by `main.py` and e
 The tests in `tests/` are plain pytest; the ones that drive the UI use Textual's
 `run_test` with a pinned snapshot (see `tests/test_focus_async.py` for the pattern).
 
+## Platforms
+
+The monitor is one Python program on every platform. What differs between them sits behind
+`desktop.py`, and no other module looks at `sys.platform` (a test holds every module to that):
+
+- `Desktop`, the computer: where the packaged app keeps its logs and settings, which git to run
+  and how to get one, where Claude Code keeps its sign-in (`read_sign_in`), the system's curl,
+  and the words the window uses for these ("this Mac", the Keychain, where the log folder opens).
+- `SessionHost`, what the sessions run in, one per collector: which tab or window holds a
+  session (`locate`), bringing it forward (`focus`, the o key), whether that can work here
+  (`focus_support`, the fleet line's red note), and a connection's heart when it is followed
+  over one (iTerm2's).
+
+`mac_desktop.py` and `linux_desktop.py` each implement both, and `current()` names each
+platform; on any other it raises rather than take it for one of these. A platform module imports
+nothing of agent-farm's but `desktop.py` and `helpers.py`: the collector asks for the log folder
+while it is still loading, so one that imported the collector would find it half-made.
+
+Each platform also has its own host app around the same PyInstaller core, its own build script
+and its own CI: `macos/` (Swift), `packaging/macos/`, `build_app.sh`, `macos-ci.yml` and the
+release's `release` job; `linux/` (GTK), `packaging/debian/`, `build_deb.sh`, `linux-ci.yml` and
+the release's `linux-package` job. Each platform module's tests are `tests/test_<platform>_desktop.py`,
+and what both apps carry (the icon's artwork) is in `resources/`. Both builds run `check_requirements.py`
+first, which holds them to one Python (`BUILD_PYTHON`).
+
+Another platform, Windows say, is a sibling of these two: a `windows_desktop.py` with its
+`Desktop` and `SessionHost`, named in `current()`; a host app in `windows/`; a build script; and
+a workflow. A few places in the shared code still assume a Unix-like system, the same on the Mac
+and Linux, and would move behind the interface then:
+
+- `collector.Collector._ttys_for` finds each session's terminal with `/bin/ps` (without it the
+  map is empty, and `SessionHost.locate` gets the session's process to go by instead)
+- `grange._time_limit` bounds a slow pattern with `SIGALRM`
+- `main.AgentFarm.on_mount` quits on `SIGHUP` as well as `SIGTERM`
+- `grange` reads gh's login from `~/.config/gh` (`GH_CONFIG_DIR` overrides it)
+
 ## Linux development
 
 On Ubuntu 24.04 or Linux Mint 22.3, install the host and package dependencies:
@@ -61,19 +105,29 @@ On Ubuntu 24.04 or Linux Mint 22.3, install the host and package dependencies:
 Linux settings use `$XDG_CONFIG_HOME/agent-farm` (default `~/.config/agent-farm`), and logs
 and state use `$XDG_STATE_HOME/agent-farm` (default `~/.local/state/agent-farm`).
 
+The core is built with Python 3.14 on Linux as on the Mac, and the build stops on any other.
+Ubuntu 24.04's own `python3` is 3.12, so install 3.14 from the deadsnakes PPA:
+
+    sudo add-apt-repository ppa:deadsnakes/ppa
+    sudo apt install python3.14 python3.14-venv
+
+The GTK window around the core (`linux/agent_farm.py`) is the exception: it runs under the
+system's `/usr/bin/python3`, because the GTK and VTE bindings (`python3-gi`) are built for it.
+It is the Linux counterpart of the Mac app's Swift code, and the core runs in it unchanged.
+
 Create the project environment and run the test suite (GTK host tests use system Python under
 Xvfb):
 
-    python3 -m venv .venv
+    python3.14 -m venv .venv
     .venv/bin/python -m pip install --require-hashes -r requirements.lock
-    .venv/bin/python -m pip install pytest
+    .venv/bin/python -m pip install --require-hashes -r requirements-test.lock
     .venv/bin/python -m pytest -q
 
 Build and inspect the versioned package with:
 
     scripts/build_deb.sh
     dpkg-deb -f "dist/agent-farm_$(tr -d '[:space:]' < VERSION)_amd64.deb" \
-        Package Version Architecture Depends
+        Package Version Architecture Depends Recommends
 
 For a desktop smoke test on the target Mint 22.3 Cinnamon/X11 system, install the package with
 `sudo apt install ./dist/agent-farm_<VERSION>_amd64.deb`, launch it from the application menu,
@@ -103,6 +157,13 @@ to move them all to their latest versions too:
     .venv/bin/pip-compile --generate-hashes --strip-extras --allow-unsafe \
         -o requirements.lock requirements.txt requirements-build.txt
 
+pytest is locked the same way, apart from the app: `requirements-test.txt` pins it, and
+`requirements-test.lock` is made from that after `requirements.lock`, which constrains it, so
+the packages the two share stay at one version. CI installs it with `--require-hashes` too:
+
+    .venv/bin/pip-compile --generate-hashes --strip-extras --allow-unsafe \
+        -o requirements-test.lock requirements-test.txt
+
 Steps, all in that script:
 
 1. **Check the libraries** with `scripts/check_requirements.py`: every pin in
@@ -122,9 +183,9 @@ Steps, all in that script:
    as a binary framework that SwiftPM downloads into `macos/.build/artifacts`.
 5. **Assemble** `dist/agent-farm.app`: the Swift binary, `Sparkle.framework`, the Python
    tree under `Contents/Resources/agent-farm-core`, the icon (Noto Emoji's 3D rooster from
-   `macos/Resources/rooster.png`, drawn by `scripts/make_icon.swift` whenever the script or
-   the image is newer than the cached `AppIcon.icns`; never Apple's emoji artwork, which is
-   not licensed for redistribution), its license notice, the licenses of Sparkle and SwiftTerm
+   `resources/rooster.png`, which the Linux package uses too, drawn by `scripts/make_icon.swift`
+   whenever the script or the image is newer than the cached `macos/Resources/AppIcon.icns`;
+   never Apple's emoji artwork, which is not licensed for redistribution), its license notice, the licenses of Sparkle and SwiftTerm
    (from the packages SwiftPM fetched, as `LICENSE-Sparkle` and `LICENSE-SwiftTerm` beside
    the app's own; the build stops without them), and `Info.plist` with `VERSION` filled in for both
    `CFBundleShortVersionString` and `CFBundleVersion`.
@@ -138,7 +199,7 @@ Steps, all in that script:
    
    agent-frolic runs the same check.
 7. **Sign** with `scripts/sign_app.sh`, inside-out: every Mach-O in the Python tree, the
-   nested `Python.framework`, the entry executable with `packaging/python.entitlements`,
+   nested `Python.framework`, the entry executable with `packaging/macos/python.entitlements`,
    Sparkle's helpers the way Sparkle's own instructions re-sign them (only `Downloader.xpc`
    keeps the entitlements it ships with; never `--deep`), its framework, then the app. The
    build signs with the first Developer ID Application certificate in the keychain, so a

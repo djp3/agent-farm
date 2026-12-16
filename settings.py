@@ -1,7 +1,8 @@
 """
-User settings for agent-farm, persisted as settings.json next to the code, or under
-~/Library/Application Support/agent-farm when running as the bundled Mac app
-(override the path with AGENT_FARM_SETTINGS). Command-line flags win for one run
+User settings for agent-farm, persisted as settings.json next to the code, or where the
+platform keeps the packaged app's settings (apppaths.data_dir: ~/Library/Application
+Support/agent-farm on the Mac, ~/.config/agent-farm on Linux; override the path with
+AGENT_FARM_SETTINGS). Command-line flags win for one run
 but are not written back. Add a setting by adding a field with a default; unknown or
 malformed keys in the file are ignored so an old file never breaks startup.
 """
@@ -29,7 +30,7 @@ class Settings:
     show_usage: bool = False            # usage graph open at launch
     show_projects: bool = False         # project graph open at launch
     align_columns: bool = True          # pad names to a fixed column so activity text lines up
-    show_limits: bool = False           # plan limits (/usage) in the usage panel; reads the Keychain sign-in
+    show_limits: bool = False           # plan limits (/usage) in the usage panel; reads Claude Code's sign-in
     show_expiring: bool = True          # the expiring pane: sessions Claude Code deletes next, with keep
     name_column_width: int = 26         # width of that name column (edit here; not in the panel)
     usage_width: int = 49               # the usage column's width; drag the line beside it

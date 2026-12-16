@@ -4,13 +4,14 @@ plan has is up to the server: the current 7-day week, per-model weeks, a 5-hour 
 plans that have one, and pay-as-you-go spend when it is on, with the credit balance behind it.
 
 Nothing about these windows lands on disk. Claude Code fetches them from Anthropic's OAuth
-endpoints with the sign-in token it keeps in the macOS Keychain, so this module does the same
-fetches, read-only and opt-in (Settings → plan limits):
-  • the token is read from the Keychain item "Claude Code-credentials", or the one Claude
-    Code keeps for CLAUDE_CONFIG_DIR or CLAUDE_SECURESTORAGE_CONFIG_DIR when set, and failing
-    that from the credentials file Claude Code falls back to. It is never refreshed, logged
-    or written anywhere, and it reaches curl on stdin so it never shows in `ps`
-  • the request goes through the system curl so TLS uses the macOS trust store; the
+endpoints with the sign-in token it keeps, so this module does the same fetches, read-only and
+opt-in (Settings → plan limits):
+  • the token is read where Claude Code keeps it (desktop.py says where the platform's store
+    is: on the Mac the Keychain item "Claude Code-credentials", or the one Claude Code keeps
+    for CLAUDE_CONFIG_DIR or CLAUDE_SECURESTORAGE_CONFIG_DIR when set; Linux has none), and
+    failing that from the credentials file Claude Code falls back to. It is never refreshed,
+    logged or written anywhere, and it reaches curl on stdin so it never shows in `ps`
+  • the request goes through the system curl so TLS uses the system's trust store; the
     bundled Python only knows Homebrew's certificate path, which other Macs lack
   • only percentages, reset times, surface names, the server's color reading and the credit
     balance are kept from the replies; the bodies are never logged
@@ -20,38 +21,29 @@ fetches, read-only and opt-in (Settings → plan limits):
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
-import pwd
 import re
 import subprocess
-import sys
 import threading
 import time
-import unicodedata
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
+import desktop
 from collector import CLAUDE_DIR, clean_text
 
 log = logging.getLogger("agent_farm.limits")
 
-SECURITY = "/usr/bin/security"
-CURL = "/usr/bin/curl"
-KEYCHAIN_SERVICE = "Claude Code-credentials"
 STORAGE_DIR_VAR = "CLAUDE_SECURESTORAGE_CONFIG_DIR"         # where Claude Code keeps the sign-in, if set
-ACCOUNT_NAME = re.compile(r"[a-zA-Z0-9._-]+")               # the user names Claude Code files the item under
-NO_ACCOUNT = "claude-code-user"                             # its stand-in for any other name
 GLOBAL_CONFIG = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home())) / ".claude.json"
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 CREDITS_URL = "https://api.anthropic.com/api/oauth/organizations/{org}/prepaid/credits"
 ORG_ID = re.compile(r"[0-9a-fA-F-]{36}")
 OAUTH_BETA = "oauth-2025-04-20"
 HTTP_TIMEOUT_S = 15
-KEYCHAIN_TIMEOUT_S = 120        # macOS may be showing the user an allow/deny dialog
 MIN_INTERVAL_S = 15             # a refresh sooner than this after a good one is skipped
 
 # A reply describes its windows two ways, and a server may send either or both.
@@ -152,33 +144,8 @@ def _org_id() -> str:
     return org if ORG_ID.fullmatch(org) else ""
 
 
-def _keychain_service() -> str:
-    """The Keychain item that holds the sign-in, named the way Claude Code (2.1.321) names it.
-    A CLAUDE_CONFIG_DIR gets an item of its own, suffixed with the first 8 hex characters of
-    the SHA-256 of the path exactly as set, Unicode NFC being the only change; even a dir that
-    names the default one gets the suffix. CLAUDE_SECURESTORAGE_CONFIG_DIR, when set, decides
-    instead: its value is hashed, and set but empty it means the plain item. Otherwise a custom
-    dir never uses the plain item, which holds another account's sign-in."""
-    store = os.environ.get(STORAGE_DIR_VAR)
-    named = store if store is not None else os.environ.get("CLAUDE_CONFIG_DIR", "")
-    if not named:
-        return KEYCHAIN_SERVICE
-    key = unicodedata.normalize("NFC", named).encode()
-    return f"{KEYCHAIN_SERVICE}-{hashlib.sha256(key).hexdigest()[:8]}"
-
-
-def _keychain_account() -> str:
-    """The account Claude Code (2.1.321) files its Keychain item under: $USER, else the login
-    name, with its stand-in when the name has characters it doesn't accept."""
-    try:
-        name = os.environ.get("USER") or pwd.getpwuid(os.getuid()).pw_name
-    except (KeyError, OSError):
-        name = NO_ACCOUNT
-    return name if ACCOUNT_NAME.fullmatch(name) else NO_ACCOUNT
-
-
 def _credentials_file() -> Path:
-    """The file Claude Code falls back to when the Keychain fails: in
+    """The file Claude Code falls back to when the platform's store fails (or has none): in
     CLAUDE_SECURESTORAGE_CONFIG_DIR when that is set (~/.claude when it is empty), else in the
     dir the sessions come from."""
     store = os.environ.get(STORAGE_DIR_VAR)
@@ -190,34 +157,13 @@ def _credentials_file() -> Path:
 CREDENTIALS_FILE = _credentials_file()
 
 
-def _from_keychain() -> tuple[str | None, str]:
-    """The sign-in's text from the Keychain, as (blob, reason) with exactly one set. The item
-    is asked for by service and account, as Claude Code asks for it, so a copy filed under
-    another account is never picked up."""
-    cmd = [SECURITY, "find-generic-password", "-a", _keychain_account(), "-s", _keychain_service(), "-w"]
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=KEYCHAIN_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        return None, "Keychain did not answer"
-    except OSError:
-        return None, "security tool missing"
-    if r.returncode == 0:
-        return r.stdout, ""
-    log.info("plan limits: Keychain lookup failed (exit %d)", r.returncode)
-    # 44 is errSecItemNotFound; anything else is most often the user declining the dialog
-    if r.returncode == 44:
-        return None, "no Claude Code sign-in in the Keychain"
-    return None, "Keychain access declined"
-
-
 def load_token() -> tuple[_Token | None, str]:
-    """Use the Claude credentials file on Linux; on macOS, prefer Keychain then its fallback.
-    Returns (token, reason) with exactly one of them set. Nothing about the token is logged."""
-    if sys.platform == "linux":
-        blob, why, source = None, "Claude Code credentials file not found", "credentials file"
-    else:
-        blob, why = _from_keychain()
-        source = "Keychain"
+    """Claude Code's sign-in, looked for in its order: the platform's store (the Mac's
+    Keychain), then the credentials file. Returns (token, reason) with exactly one of them set.
+    Nothing about the token is logged."""
+    desk = desktop.current()
+    blob, why = desk.read_sign_in()
+    source = desk.sign_in_store
     if blob is None:
         if not CREDENTIALS_FILE.exists():
             return None, why
@@ -240,7 +186,7 @@ def _fetch_json(url: str, token: str, *headers: str) -> tuple[dict | None, str]:
               f'header = "anthropic-beta: {OAUTH_BETA}"\n'
               'header = "Accept: application/json"\n'
               + "".join(f'header = "{h}"\n' for h in headers))
-    cmd = [CURL, "--silent", "--show-error", "--config", "-", "--max-time", str(HTTP_TIMEOUT_S),
+    cmd = [desktop.current().curl, "--silent", "--show-error", "--config", "-", "--max-time", str(HTTP_TIMEOUT_S),
            "--write-out", "\n%{http_code}"]
     try:
         r = subprocess.run(cmd, input=config, capture_output=True, text=True, timeout=HTTP_TIMEOUT_S + 5)

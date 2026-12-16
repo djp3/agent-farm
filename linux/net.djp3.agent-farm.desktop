@@ -7,3 +7,4 @@ Icon=agent-farm
 Terminal=false
 Categories=Utility;Development;
 StartupNotify=true
+StartupWMClass=net.djp3.agent-farm

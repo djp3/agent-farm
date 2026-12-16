@@ -1,11 +1,11 @@
 """
-agent-farm — a Textual TUI that watches every Claude Code instance on this Mac.
+agent-farm — a Textual TUI that watches every Claude Code instance on this computer.
 
 Head agents are the tree rows and their subagents / teammates nest beneath them, with the
 shells each agent is running beneath it. The left column holds the tree, the detail pane for
 the selected row, and the expiring pane (the sessions Claude Code deletes next); the usage
 column (tokens per day across every transcript, and agents at work) runs down the right.
-Keys: ↑/↓ move · enter/space fold · f bring the session forward (iTerm2 tab or Claude app) ·
+Keys: ↑/↓ move · enter/space fold · o bring the session forward (its terminal, or the Claude app) ·
 tab to the expiring pane and k to keep a session · d detail · u usage · m metric ·
 s settings · r refresh · q quit
 Instances are ordered by the Ordering chosen in Settings (see ordering.py); `--order NAME` overrides for one run.
@@ -40,9 +40,11 @@ from textual.widgets import (Button, Footer, Input, Label, RadioButton, RadioSet
                              Tree)
 from textual.widgets.tree import TreeNode
 
-from collector import (GIT_INSTALL_HINT, Agent, Collector, ErrorCounter, Instance, Shell, clean_text,
+from collector import (Agent, Collector, ErrorCounter, Instance, Shell, clean_text,
                        fmt_age, fmt_tokens, setup_logging)
+import desktop
 import grange
+from desktop import Heart
 from apppaths import app_version
 from expiring import DAY, DEFAULT_PERIOD_DAYS, Expiring, ExpiryScanner
 from expiring import WINDOW_DAYS as EXPIRY_DAYS
@@ -453,33 +455,20 @@ HEAD_GLYPH = "■"                      # one square per head session in the fle
 HEAD_ORDER = ("waiting", "busy", "idle", "dead", "unknown")
 
 
-# The iTerm2 connection's heart, first on the fleet line: it beats (a bright flash) each time
-# the tab map is read, which is when iTerm2 announces a change and once a minute besides.
-# Colored by the rows' rule: green working, gray stopped, red a problem.
+# The session host's heart, first on the fleet line, for a host followed over a connection
+# (the Mac's iTerm2): it beats (a bright flash) each time the host says something, which for
+# iTerm2 is when it announces a change and once a minute besides. Colored by the rows' rule:
+# green working, gray stopped, red a problem.
 HEART, HEART_HOLLOW = "♥", "♡"
 HEART_CALM, HEART_BEAT = "#00873c", "bold #5fff87"     # between beats a darker green, a beat brighter
 HEART_BEAT_S = 1.5                       # how long a beat shows; the line redraws every second
 
 
-def iterm_heart(state: str, beat_age: float) -> tuple[str, str]:
+def heart_look(heart: Heart) -> tuple[str, str]:
     """(glyph, style) for the connection's state and the seconds since it last beat."""
-    if state == "connected":
-        return HEART, HEART_BEAT if beat_age < HEART_BEAT_S else HEART_CALM
-    return HEART_HOLLOW, RED if state == "refused" else GRAY
-
-
-def iterm_heart_words(state: str, connected_at: float, sessions: int, now: float) -> str:
-    if state == "connected":
-        return (f"♥ iTerm2: connected for {fmt_age(connected_at, now)}, {sessions} session{'s' if sessions != 1 else ''} "
-                "mapped; it beats when iTerm2 announces a change, and once a minute besides")
-    if state == "not running":
-        return "♡ iTerm2 is not running; agent-farm connects when it starts"
-    if state == "refused":
-        return ("♡ iTerm2 keeps turning the connection down: check iTerm2 ▸ Settings ▸ General ▸ Magic ▸ "
-                "Enable Python API; details in the log")
-    if state == "starting":
-        return "♡ connecting to iTerm2…"
-    return ""
+    if heart.state == "connected":
+        return HEART, HEART_BEAT if heart.beat_age < HEART_BEAT_S else HEART_CALM
+    return HEART_HOLLOW, RED if heart.state == "refused" else GRAY
 
 
 def _fleet_group(i: Instance) -> str:
@@ -487,12 +476,12 @@ def _fleet_group(i: Instance) -> str:
 
 
 def fleet_line(instances: list[Instance], show_text: bool,
-               error_count: int, it2_ok: bool, heart: tuple[str, str] | None = None,
-               focus_label: str = "iTerm2") -> Text:
+               error_count: int, focus_note: str = "", heart: tuple[str, str] | None = None) -> Text:
     """The one-line summary above the tree: a square per head session grouped and colored
     by state (waiting → busy → idle → inactive), the fleet-wide subagent tally in the same
-    triangles-and-asterisks system as the rows, then red notes only when it2 is missing or
-    warnings were logged recently.
+    triangles-and-asterisks system as the rows, then red notes only when the o key cannot
+    bring sessions forward here (focus_note, from the session host) or warnings were logged
+    recently.
     With the status-text setting on, the counts are also spelled out."""
     live = [i for i in instances if i.alive]
     t = Text()
@@ -519,21 +508,17 @@ def fleet_line(instances: list[Instance], show_text: bool,
         t.append("  ")
         t.append(f"{len(live)} sessions · {busy} busy · {waiting} waiting · "
                  + (f"{shell} waiting on a shell · " if shell else "") + f"{running} agents running")
-    if not it2_ok:
+    if focus_note:
         t.append("  ")
-        if focus_label == "iTerm2":
-            t.append("it2 missing — open (o) unavailable", style=RED)
-        else:
-            t.append(f"{focus_label} unavailable", style=RED)
+        t.append(focus_note, style=RED)
     if error_count:                      # recent problems only; the tooltip has the total
         t.append("  ")
         t.append(f"⚠ {error_count} (see the log)", style=RED)
     return t
 
 
-def fleet_tooltip(instances: list[Instance], ordering: Ordering, error_count: int, it2_ok: bool,
-                  heart_words: str = "", grange_words: str = "",
-                  focus_words: str = "") -> str:
+def fleet_tooltip(instances: list[Instance], ordering: Ordering, error_count: int, focus_words: str = "",
+                  heart_words: str = "", grange_words: str = "", log_folder_hint: str = "") -> str:
     """Everything the fleet line encodes, plus the active ordering, as words (on hover)."""
     live = [i for i in instances if i.alive]
     counts = {st: sum(1 for i in live if i.status == st) for st in ("waiting", "busy", "shell", "idle")}
@@ -560,16 +545,14 @@ def fleet_tooltip(instances: list[Instance], ordering: Ordering, error_count: in
     lines.append(f"ordering: {ordering.name} — {ordering.description}")
     if heart_words:
         lines.append(heart_words)
-    if focus_words:
-        lines.append(focus_words)
     if grange_words:
         lines.append(f"agent-grange: {grange_words}")
-    if not it2_ok:
-        if not focus_words:
-            lines.append("iTerm2's it2 CLI was not found, so the o key cannot open tabs")
+    if focus_words:
+        lines.append(focus_words)
     if error_count:
         lines.append(f"{error_count} warning{'s' if error_count != 1 else ''} in the last {ERROR_WINDOW_S // 60} minutes "
-                     f"({errors.count} since launch) — details in the log (Monitor ▸ Open Log Folder)")
+                     f"({errors.count} since launch) — details in the log"
+                     + (f" ({log_folder_hint})" if log_folder_hint else ""))
     return "\n".join(lines)
 
 
@@ -724,13 +707,12 @@ def detail_text(obj, now: float) -> Text:
            + (f"  ({i.status_detail})" if i.status_detail else ""),
            look_of(i).icon)
         if i.is_app:
-            kv("where", "Claude desktop app  (f brings the app forward)", "cyan")
+            kv("where", "Claude desktop app  (o brings the app forward)", "cyan")
         kv("cwd", i.cwd or "(unknown)")
         if i.git and i.git.get("error") == "no git":
-            kv("git", f"git not found: {GIT_INSTALL_HINT}", "yellow")
+            kv("git", f"git not found: {desktop.current().git_install_hint}", "yellow")
         elif i.git and i.git.get("error"):
-            kv("git", "folder not readable yet: allow agent-farm under System Settings > "
-                      "Privacy & Security > Files and Folders", "yellow")
+            kv("git", desktop.current().git_timeout_detail, "yellow")
         elif i.git:
             g = i.git
             line = g.get("repo", "")
@@ -1668,8 +1650,8 @@ class SettingsScreen(Screen):
                 yield Label(f"Align activity text  (pad names to a {self.settings.name_column_width}-column field)")
                 yield Switch(value=self.settings.align_columns, id="align_columns")
             with Horizontal(classes="row"):
-                yield Label("Plan limits in the usage panel  (what /usage shows; reads the Claude Code sign-in "
-                            "from your Keychain, so macOS may ask you to allow it)")
+                yield Label("Plan limits in the usage panel  (what /usage shows; "
+                            f"{desktop.current().sign_in_words})")
                 yield Switch(value=self.settings.show_limits, id="show_limits")
             with Horizontal(classes="row"):
                 yield Label("Expiring pane  (the sessions Claude Code deletes next, each with a keep button; "
@@ -1681,7 +1663,8 @@ class SettingsScreen(Screen):
                     yield RadioButton(f"{o.name}  —  {o.description}", value=(o.name == self.settings.ordering))
             yield Static("Report to agent-grange", classes="section")
             with Horizontal(classes="row"):
-                yield Label("Send the sessions below to agent-grange on this Mac  (g turns it on and off)")
+                yield Label(f"Send the sessions below to agent-grange on {desktop.current().this_machine}  "
+                            "(g turns it on and off)")
                 yield Switch(value=self.settings.grange_report, id="grange_report")
             with Horizontal(classes="row"):
                 yield Label("Your GitHub login, sent as their owner  (Enter saves it)")
@@ -1689,7 +1672,8 @@ class SettingsScreen(Screen):
                 yield Input(value=self.settings.grange_owner, max_length=39, id="grange-owner",
                             placeholder=f"{gh}, from gh" if gh else "your GitHub login")
             yield Static("", id="grange-status")
-            yield Static("Only each session's name and state leave this Mac, with your login as their owner. "
+            yield Static(f"Only each session's name and state leave {desktop.current().this_machine}, "
+                         "with your login as their owner. "
                          "A session is sent when its name matches a pattern that is on; a pattern matches "
                          "anywhere in the name unless anchored with ^ or $.")
             yield Vertical(*self._pattern_rows(), id="grange-list")
@@ -2548,27 +2532,14 @@ class AgentFarm(App):
                 pass
 
         recent = errors.recent(ERROR_WINDOW_S)
-        it = self.collector.iterm
-        focus_ok, focus_reason = self.collector.focus_status()
-        linux = sys.platform == "linux"
-        heart = (iterm_heart(it.state, time.monotonic() - it.beat_at)
-                 if not linux and it.state != "unavailable" else None)
-        words = "" if linux else iterm_heart_words(
-            it.state, it.connected_at, len(it.by_tty), time.time()
-        )
-        focus_label = "terminal focus" if linux else "iTerm2"
-        focus_words = (
-            f"terminal focus {'available on X11' if focus_ok else 'unavailable: ' + focus_reason}"
-            if linux else ""
-        )
+        host = self.collector.host
+        focus, heart = host.focus_support(), host.heart()
         self._set_status(
-            fleet_line(instances, self.settings.show_status_text, recent, focus_ok, heart, focus_label),
-            fleet_tooltip(
-                instances, self.ordering, recent, focus_ok, words,
-                self.grange_words() if self.settings.grange_report else "",
-                focus_words,
-            ),
-        )
+            fleet_line(instances, self.settings.show_status_text, recent, focus.note,
+                       heart_look(heart) if heart else None),
+            fleet_tooltip(instances, self.ordering, recent, focus.words, heart.words if heart else "",
+                          self.grange_words() if self.settings.grange_report else "",
+                          desktop.current().log_folder_hint))
         self._set_window_title(window_title(instances))
         self._limits_on_snapshot(instances)
         self._refresh_detail()
@@ -2703,21 +2674,16 @@ class AgentFarm(App):
         if not isinstance(inst, Instance):
             return
         label = f"{inst.name or inst.pid} (pid {inst.pid}, {'Claude app' if inst.is_app else 'tty ' + (inst.tty or '?')})"
-        if sys.platform == "linux":
-            log.info("focus requested for %s -> terminal tty %r session name %r",
-                     label, inst.tty, inst.name)
-        else:
-            log.info("focus requested for %s -> iTerm session %r title %r",
-                     label, inst.iterm_session, inst.iterm_title)
+        log.info("focus requested for %s -> %s", label, self.collector.host.target(inst))
         self._focus_in_background(inst, label)
 
     @work(thread=True, group="focus")
     def _focus_in_background(self, inst: Instance, label: str) -> None:
-        """it2 and open can wait seconds on iTerm2; never on the thread that draws."""
+        """Bringing a session forward can wait seconds on its host; never on the thread that draws."""
         ok, why = self.collector.focus_instance(inst, label)
         if ok:
             log.info("focus succeeded for %s", label)
-            msg = "brought the Claude app forward" if inst.is_app else f"focused {inst.iterm_title or inst.name}"
+            msg = "brought the Claude app forward" if inst.is_app else f"focused {inst.host_title or inst.name}"
             self._on_ui(self.notify, msg, timeout=2)
         else:
             log.info("focus failed for %s: %s", label, why)
@@ -2727,7 +2693,7 @@ class AgentFarm(App):
 
 if __name__ == "__main__":
     import argparse
-    ap = argparse.ArgumentParser(description="Monitor the Claude Code instances on this Mac.")
+    ap = argparse.ArgumentParser(description=f"Monitor the Claude Code instances on {desktop.current().this_machine}.")
     env = os.environ
     ap.add_argument("--order", default=env.get("AGENT_FARM_ORDER") or env.get("CLAUDE_MONITOR_ORDER") or None,
                     choices=[o.name for o in ORDERINGS],

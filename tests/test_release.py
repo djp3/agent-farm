@@ -293,6 +293,61 @@ def test_linux_ci_and_release_workflows_build_the_versioned_deb():
     assert "agent-farm_$(tr -d '[:space:]' < VERSION)_amd64.deb" in release
 
 
+def test_the_debian_package_brings_curl_and_recommends_git():
+    """Plan limits run the system curl, which Ubuntu's desktop install leaves out; the collector
+    shows each session's branch with git, but works without it."""
+    fields = dict(
+        line.split(": ", 1) for line in
+        (ROOT / "packaging" / "debian" / "control").read_text().splitlines()
+        if ": " in line and not line.startswith(" ")
+    )
+    depends = [d.strip() for d in fields["Depends"].split(",")]
+    assert "curl" in depends and "git" not in depends
+    assert [r.strip() for r in fields["Recommends"].split(",")] == ["git"]
+    import linux_desktop
+    assert linux_desktop.LinuxDesktop.curl == "/usr/bin/curl"
+
+
+def test_the_linux_window_its_desktop_entry_and_its_app_id_share_one_name():
+    """A dock ties a running window to its menu entry by the entry's file name (GNOME, Wayland:
+    the app id) or its StartupWMClass (X11: the window's WM_CLASS, made from the program name,
+    which must be set before Gtk loads)."""
+    import ast
+    host = ROOT / "linux" / "agent_farm.py"
+    tree = ast.parse(host.read_text())
+    app_id = next(node.value.value for node in tree.body if isinstance(node, ast.Assign)
+                  and [t.id for t in node.targets if isinstance(t, ast.Name)] == ["APP_ID"])
+    entries = list((ROOT / "linux").glob("*.desktop"))
+    assert [e.name for e in entries] == [f"{app_id}.desktop"]
+    fields = dict(line.split("=", 1) for line in entries[0].read_text().splitlines() if "=" in line)
+    assert fields["StartupWMClass"] == app_id
+    assert f'"$ROOT/usr/share/applications/{app_id}.desktop"' in (ROOT / "scripts" / "build_deb.sh").read_text()
+
+    def line_of(match):
+        return min(node.lineno for node in ast.walk(tree) if match(node))
+    prgname = line_of(lambda n: isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                      and n.func.attr == "set_prgname" and [ast.unparse(a) for a in n.args] == ["APP_ID"])
+    gtk = line_of(lambda n: isinstance(n, ast.ImportFrom) and n.module == "gi.repository"
+                  and "Gtk" in [a.name for a in n.names])
+    assert prgname < gtk
+    assert "Gtk.Application(application_id=APP_ID" in host.read_text()
+
+
+def test_macos_ci_is_linux_cis_twin():
+    """Every pull request runs the tests and builds the app on both platforms. The Mac's build
+    is signed ad hoc and sees no secrets, as a pull request from a fork may not."""
+    workflows = ROOT / ".github" / "workflows"
+    mac, linux = (workflows / "macos-ci.yml").read_text(), (workflows / "linux-ci.yml").read_text()
+    for ci in (mac, linux):
+        assert "pull_request:" in ci and "push:\n    branches: [main]" in ci
+        assert "permissions:\n  contents: read" in ci
+        assert "--require-hashes -r requirements.lock" in ci and ".venv/bin/python -m pytest -q" in ci
+        assert "--require-hashes -r requirements-test.lock" in ci
+    assert "runs-on: macos-latest" in mac and "scripts/build_app.sh" in mac
+    assert 'CODESIGN_IDENTITY: "-"' in mac and "secrets." not in mac
+    assert "codesign --verify --deep --strict dist/agent-farm.app" in mac
+
+
 def test_local_release_can_dispatch_the_linux_attachment_job():
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
     docs = (ROOT / "DEVELOPMENT.md").read_text()

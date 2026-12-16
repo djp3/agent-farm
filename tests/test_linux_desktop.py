@@ -3,8 +3,13 @@ import pty
 import signal
 import subprocess
 import sys
-import linux_desktop
+from pathlib import Path
+
 import pytest
+
+import collector
+import linux_desktop
+import mac_desktop
 
 _real_tty_matches = linux_desktop._session_tty_matches
 
@@ -15,16 +20,30 @@ def focus_enabled(monkeypatch):
     monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     monkeypatch.setattr(
-        linux_desktop.shutil, "which",
-        lambda name: f"/usr/bin/{name}" if name in {"wmctrl", "xprop", "ps"} else None,
+        linux_desktop, "_installed", lambda path: path in {linux_desktop.WMCTRL, linux_desktop.XPROP},
     )
     monkeypatch.setattr(linux_desktop, "_process_started_at", lambda pid: 1000.0)
     monkeypatch.setattr(linux_desktop, "_session_tty_matches", lambda pid, tty: True)
 
 
-def test_find_git_uses_path(monkeypatch):
-    monkeypatch.setattr(linux_desktop.shutil, "which", lambda name: "/usr/bin/git" if name == "git" else None)
+def test_find_git_prefers_apts_then_a_source_build_and_never_searches_path(monkeypatch):
+    monkeypatch.setenv("PATH", "/home/someone/.local/bin")
+    present = {"/usr/bin/git", "/usr/local/bin/git"}
+    monkeypatch.setattr(linux_desktop, "_installed", lambda path: path in present)
     assert linux_desktop.find_git() == "/usr/bin/git"
+    present.discard("/usr/bin/git")
+    assert linux_desktop.find_git() == "/usr/local/bin/git"
+    present.clear()
+    assert linux_desktop.find_git() == ""
+
+
+def test_every_helper_is_run_by_absolute_path():
+    """Nothing is looked up on PATH, where Ubuntu puts the user-writable ~/.local/bin first."""
+    source = Path(linux_desktop.__file__).read_text()
+    assert "shutil" not in source and "which(" not in source
+    helpers = [linux_desktop.PS, linux_desktop.WMCTRL, linux_desktop.XPROP, *linux_desktop.GIT_CANDIDATES]
+    assert all(os.path.isabs(helper) for helper in helpers)
+    assert linux_desktop.PS == collector.PS
 
 
 def test_focus_session_refuses_when_no_matching_window(monkeypatch):
@@ -35,7 +54,6 @@ def test_focus_session_refuses_when_no_matching_window(monkeypatch):
 
 
 def test_window_list_parses_titles_with_spaces(monkeypatch):
-    monkeypatch.setattr(linux_desktop.shutil, "which", lambda name: "/usr/bin/wmctrl")
     monkeypatch.setattr(linux_desktop.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
         a[0], 0, "0x01200004  0  3439  host  Agent Farm — Monitor\n", ""
     ))
@@ -64,15 +82,12 @@ def test_focus_is_unavailable_without_display(monkeypatch):
 def test_focus_is_unavailable_when_wmctrl_is_missing(monkeypatch):
     monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
-    monkeypatch.setattr(linux_desktop.shutil, "which", lambda name: None)
+    monkeypatch.setattr(linux_desktop, "_installed", lambda path: False)
     assert linux_desktop.focus_available() == (False, "wmctrl is not installed")
 
 
 def test_focus_is_unavailable_when_xprop_is_missing(monkeypatch):
-    monkeypatch.setattr(
-        linux_desktop.shutil, "which",
-        lambda name: "/usr/bin/wmctrl" if name == "wmctrl" else None,
-    )
+    monkeypatch.setattr(linux_desktop, "_installed", lambda path: path == linux_desktop.WMCTRL)
     assert linux_desktop.focus_available() == (False, "xprop is not installed")
 
 
@@ -175,7 +190,7 @@ def test_focus_session_matches_unique_gnome_terminal_session_title(monkeypatch):
             self.pid = pid
 
         def parents(self):
-            return []
+            return [Process(3439)] if self.pid == 100 else []
 
         def cwd(self):
             return "/home/rafael/Projects/agent-farm"
@@ -208,6 +223,42 @@ def test_focus_session_matches_unique_gnome_terminal_session_title(monkeypatch):
     assert ["/usr/bin/wmctrl", "-ia", "0x03"] not in calls
 
 
+def test_a_session_whose_ancestors_own_no_window_is_not_matched_by_title_alone(monkeypatch):
+    """A session under tmux: its ancestors are tmux's, which own no window. Another session of
+    the same name has a GNOME Terminal window; that one must not be raised."""
+    class Process:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def parents(self):
+            return [Process(4000)] if self.pid == 100 else []   # the tmux server
+
+        def cwd(self):
+            return "/home/rafael/Projects/agent-farm"
+
+        def exe(self):
+            return "/usr/libexec/gnome-terminal-server" if self.pid == 3439 else "/usr/bin/tmux"
+
+    monkeypatch.setattr(linux_desktop.psutil, "Process", Process)
+    calls = []
+
+    def run(command, **_kwargs):
+        calls.append(command)
+        if command[:2] == ["/usr/bin/wmctrl", "-lp"]:
+            return subprocess.CompletedProcess(command, 0, "0x02a00004  0  3439  host  ✳ main\n", "")
+        if command[0] == "/usr/bin/xprop":
+            return subprocess.CompletedProcess(
+                command, 0, "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x2a00004\n", ""
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(linux_desktop.subprocess, "run", run)
+    assert linux_desktop.focus_session(
+        100, "/dev/pts/12", expected_started_at=1000.0, session_name="main",
+    ) == (False, "no terminal window matched this session")
+    assert not any(command[:2] == ["/usr/bin/wmctrl", "-ia"] for command in calls)
+
+
 def test_session_name_lookup_logs_when_no_window_title_matches(monkeypatch):
     messages = []
     monkeypatch.setattr(linux_desktop, "_window_list", lambda: [
@@ -226,7 +277,7 @@ def test_focus_session_does_not_guess_between_duplicate_gnome_terminal_titles(mo
             self.pid = pid
 
         def parents(self):
-            return []
+            return [Process(3439)] if self.pid == 100 else []
 
         def cwd(self):
             return "/home/rafael/Projects/agent-farm"
@@ -314,6 +365,33 @@ def test_focus_waits_longer_for_the_window_manager_to_confirm_activation(monkeyp
     assert linux_desktop.focus_session(100, "/dev/pts/3", expected_started_at=1000.0) == (True, "")
 
 
+def test_focus_confirms_a_window_whose_id_xprop_writes_without_wmctrls_padding(monkeypatch):
+    """wmctrl lists ids padded to eight hex digits; xprop reports the active one unpadded."""
+    pid = os.getpid()
+    calls = []
+
+    def run(cmd, **_kwargs):
+        calls.append(cmd)
+        if cmd[:2] == ["/usr/bin/wmctrl", "-lp"]:
+            return subprocess.CompletedProcess(cmd, 0, f"0x03a00007  0  {pid}  host  ✳ main\n", "")
+        if cmd[0] == "/usr/bin/xprop":
+            return subprocess.CompletedProcess(
+                cmd, 0, "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x3a00007\n", ""
+            )
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(linux_desktop.subprocess, "run", run)
+    assert linux_desktop.focus_session(pid, "/dev/pts/3", expected_started_at=1000.0) == (True, "")
+    assert ["/usr/bin/wmctrl", "-ia", "0x03a00007"] in calls
+
+
+def test_window_ids_compare_as_numbers():
+    assert linux_desktop._same_window("0x03a00007", "0x3a00007")
+    assert linux_desktop._same_window("0x3A00007", "0x03a00007")
+    assert not linux_desktop._same_window("0x03a00007", "0x03a00008")
+    assert not linux_desktop._same_window("0x03a00007", "")
+
+
 def test_focus_does_not_claim_success_until_the_window_is_active(monkeypatch):
     monkeypatch.setattr(linux_desktop, "_matching_windows", lambda pid: ["0x01"])
     def run(cmd, **_kwargs):
@@ -324,3 +402,37 @@ def test_focus_does_not_claim_success_until_the_window_is_active(monkeypatch):
     ok, reason = linux_desktop.focus_session(100, "/dev/pts/3", expected_started_at=1000.0)
     assert not ok
     assert "activation was not confirmed" in reason
+
+
+# ---- the collector on Linux ---------------------------------------------------------------- #
+def test_on_linux_the_collector_uses_linux_tools_and_never_iterm2(monkeypatch):
+    """On Linux the collector's host is X11Host: starting it follows nothing in the background,
+    and no tab map is asked about a tty. git comes from PATH."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(mac_desktop.ITerm2Map, "start_background",
+                        lambda self: (_ for _ in ()).throw(AssertionError("iTerm API must not start")))
+    c = collector.Collector()
+    assert isinstance(c.host, linux_desktop.X11Host)
+    c.host.start()
+    assert collector.find_git() == linux_desktop.find_git()
+    monkeypatch.setattr(
+        collector.subprocess, "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "100 ?\n", ""),
+    )
+    assert collector.Collector._ttys_for([100]) == {}
+    assert c.host.locate(collector.Instance(pid=100, tty="/dev/pts/3")) == ("", "")
+
+
+def test_linux_collector_passes_registry_start_time_and_session_name_to_focus(monkeypatch):
+    calls = []
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(
+        linux_desktop, "focus_session",
+        lambda pid, tty, label="", expected_started_at=None, session_name="":
+            calls.append((pid, tty, label, expected_started_at, session_name)) or (True, ""),
+    )
+    instance = collector.Instance(pid=77, name="agent-farm", tty="/dev/pts/7", started_at=1234.5)
+    assert collector.Collector().focus_instance(instance, "orchard") == (True, "")
+    assert calls == [(77, "/dev/pts/7", "orchard", 1234.5, "agent-farm")]
+    app = collector.Instance(pid=78, entrypoint="claude-desktop")
+    assert collector.Collector().focus_instance(app, "app") == (False, "Claude Desktop focus is unavailable on Linux")

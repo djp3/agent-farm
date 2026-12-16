@@ -4,7 +4,8 @@ each of them declines to run while its previous run is still going."""
 import threading
 
 import collector
-from collector import Collector, ITerm2Map
+from collector import Collector
+from mac_desktop import ITerm2Map
 from usage import UsageScanner
 
 
