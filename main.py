@@ -1705,6 +1705,8 @@ class SettingsScreen(Screen):
 
     def _show_grange_status(self) -> None:
         """How reporting is going, or why the login typed wasn't saved until it is changed."""
+        if not getattr(self.app, "in_sight", True):
+            return
         try:
             line = self.query_one("#grange-status", Static)
         except NoMatches:                      # closing: esc left the login field mid-edit
@@ -1870,6 +1872,14 @@ class Divider(Widget):
             self.post_message(self.Dragged(self._last_x, done=True))
 
 
+# What the app's own window presses when nobody can see it any more (minimized, hidden, wholly
+# behind others, on another desktop, on a screen that is off) and when it can be seen again:
+# tellSight in the Mac's AppDelegate.swift, tell_sight in linux/agent_farm.py. Keys, because keys
+# are what a terminal can send a program, and these two because no keyboard has them. Any other
+# terminal, iTerm2 say, sends neither, and there the monitor always draws.
+OUT_OF_SIGHT, IN_SIGHT = "f34", "f35"
+
+
 class AgentFarm(App):
     TITLE = "agent-farm"        # names exported screenshots (SVG title, file name); the window title is title_for's
     CSS = """
@@ -1960,6 +1970,7 @@ class AgentFarm(App):
         self._detail_shows: object = None            # what the detail pane is about, kept scrolled
         self.last_snapshot_at = 0.0
         self.instances: list[Instance] = []
+        self.in_sight = True                        # can anyone see the window, as far as it has said (see)
         logging.getLogger("agent_farm").addHandler(errors)
         log.info("monitor starting (pid %s)", os.getpid())
 
@@ -2098,6 +2109,35 @@ class AgentFarm(App):
         detail.styles.height = detail_h                # a style set to what it is already is no refresh
         charts.styles.height = top if top is not None else "auto"
 
+    # ---- out of sight -----------------------------------------------------
+    async def on_event(self, event: events.Event) -> None:
+        """The window's word on whether it can be seen stops here: to Textual it would be a key
+        the user pressed, for whatever has the focus. Any other key, or a click, comes from
+        someone who sees the window, whatever it said last."""
+        if isinstance(event, events.Key) and event.key in (OUT_OF_SIGHT, IN_SIGHT):
+            self.see(event.key == IN_SIGHT)
+            return
+        if isinstance(event, (events.Key, events.MouseDown)):
+            self.see(True)
+        await super().on_event(event)
+
+    def see(self, in_sight: bool) -> None:
+        """The window can be seen, or no longer can. Out of sight nothing is drawn, which is over
+        half of the work a monitor left open does. The sessions, the usage and the limits are
+        read as ever, agent-grange is told, and the title, which the Dock and the window lists
+        show, is kept up. Back in sight it is all drawn at once."""
+        if in_sight == self.in_sight:
+            return
+        self.in_sight = in_sight
+        if not in_sight:
+            return
+        if self.last_snapshot_at:
+            self.apply_snapshot(list(self.instances))
+        self.render_usage()
+        self.render_expiring()
+        if isinstance(self.screen, SettingsScreen):
+            self.screen._show_grange_status()
+
     # ---- data -------------------------------------------------------------
     def _on_ui(self, fn, *args, **kwargs) -> None:
         """Run fn on the UI thread from a worker. A worker that finishes after q finds the
@@ -2157,6 +2197,8 @@ class AgentFarm(App):
         self._on_ui(self.render_expiring)
 
     def render_expiring(self) -> None:
+        if not self.in_sight:      # see() draws what is missed here, and in the others below
+            return
         try:
             pane = self.query_one("#expiring", ExpiringPane)
         except NoMatches:          # another screen is up; the next scan catches up
@@ -2233,6 +2275,8 @@ class AgentFarm(App):
         self.call_after_refresh(self._apply_detail_visibility)     # redraws the text once laid out
 
     def render_usage(self) -> None:
+        if not self.in_sight:
+            return
         try:
             usage = self.query_one("#usage")
             body = self.query_one("#usage-body", Static)
@@ -2253,6 +2297,8 @@ class AgentFarm(App):
     def render_farm(self) -> None:
         """The agents-at-work chart. Also on a timer: the current hour fills in and the
         hours shift along even when no transcript changes."""
+        if not self.in_sight:
+            return
         try:
             usage = self.query_one("#usage")
             farm = self.query_one("#farm", Static)
@@ -2269,6 +2315,8 @@ class AgentFarm(App):
     def render_grange(self) -> None:
         """The reports-to-agent-grange band under agents at work, on the same hours; shown only
         while reporting is on and something was reported in them."""
+        if not self.in_sight:
+            return
         try:
             band = self.query_one("#grange-chart", Static)
         except NoMatches:
@@ -2500,6 +2548,8 @@ class AgentFarm(App):
         log.debug("tree rebuilt for ordering %s", self.ordering.name)
 
     def apply_snapshot(self, instances: list[Instance]) -> None:
+        """Take in a fresh list of sessions, about once a second. Only the drawing waits while
+        nobody can see the window (see)."""
         now = time.time()
         instances = self.ordering.sort(instances)
         self.instances = instances
@@ -2509,6 +2559,13 @@ class AgentFarm(App):
             tree = self.query_one("#tree", Tree)
         except NoMatches:          # a snapshot landed after the screen was torn down
             return
+        if self.in_sight:
+            self._draw_sessions(tree, instances, now)
+        self._set_window_title(window_title(instances))
+        self._limits_on_snapshot(instances)
+
+    def _draw_sessions(self, tree: Tree, instances: list[Instance], now: float) -> None:
+        """The session list, the fleet line above it and the detail pane under it."""
         self._apply_detail_visibility()
         width = max(30, tree.size.width - 4)        # labels are clipped to fit, no h-scroll
         self._strip_width = strip_column_width(instances)
@@ -2553,8 +2610,6 @@ class AgentFarm(App):
             fleet_tooltip(instances, self.ordering, recent, focus.words, heart.words if heart else "",
                           self.grange_words() if self.settings.grange_report else "",
                           desktop.current().log_folder_hint))
-        self._set_window_title(window_title(instances))
-        self._limits_on_snapshot(instances)
         self._refresh_detail()
 
     # ---- detail pane ------------------------------------------------------

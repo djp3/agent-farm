@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 
@@ -114,6 +115,75 @@ print("closed after", time.monotonic() - closed[0])
     took = float(run.stdout.rsplit("closed after", 1)[1])
     assert at_least * 0.9 <= took < 4, run.stderr
     assert _has_ended(int((tmp_path / "pid").read_text()))
+
+
+def _heard_out_of_sight(tmp_path, steps: str) -> dict[str, list[bytes]]:
+    """What a monitor hears from its window while `steps` run beside it, in the window's own
+    process: at(seconds, do) does something then, and note(name) keeps what was heard so far."""
+    fake = tmp_path / "fake-core"
+    fake.write_text(f"""#!/bin/sh
+stty raw -echo
+printf '\\033]0;a made-up title\\007'
+exec cat > {tmp_path}/heard
+""")
+    fake.chmod(0o755)
+    code = f"""
+import ctypes, importlib.util, pathlib, shutil
+spec = importlib.util.spec_from_file_location("host", {HOST!r})
+host = importlib.util.module_from_spec(spec); spec.loader.exec_module(host)
+host.LOOK_S = 1
+from gi.repository import GdkX11
+here, made, opened = pathlib.Path({str(tmp_path)!r}), host.create_window, []
+x = ctypes.CDLL("libX11.so.6"); x.XOpenDisplay.restype = ctypes.c_void_p
+def on_screen(there):                       # as a window manager minimizes a window, and puts it back
+    display = ctypes.c_void_p(x.XOpenDisplay(None))
+    (x.XMapWindow if there else x.XUnmapWindow)(display, ctypes.c_ulong(opened[0].get_window().get_xid()))
+    x.XCloseDisplay(display)
+def painted(so):                            # as a desktop stops painting a window wholly behind others
+    gdk = opened[0].get_window()
+    gdk.thaw_updates() if so else gdk.freeze_updates()
+def note(name): shutil.copy(here / "heard", here / name)
+def at(seconds, do, *args): host.GLib.timeout_add(int(seconds * 1000), lambda: do(*args) and False)
+def create_window(*args):
+    opened.append(made(*args))
+    return opened[0]
+host.create_window = create_window
+{steps}
+host.main(["--smoke-test", "--core", {str(fake)!r}])
+"""
+    run = subprocess.run(["xvfb-run", "-a", "/usr/bin/python3", "-c", code], capture_output=True, text=True,
+                         env={**os.environ, "GDK_BACKEND": "x11"}, timeout=40)
+    assert "Traceback" not in run.stderr, run.stderr
+    names = [p.name for p in tmp_path.iterdir() if p.name not in ("heard", "fake-core")]
+    return {name: re.findall(rb"\x1b\[5739[78]u", (tmp_path / name).read_bytes()) for name in names}
+
+
+GONE, BACK = b"\x1b[57397u", b"\x1b[57398u"
+
+
+def test_the_monitor_hears_when_its_window_is_minimized_and_when_it_is_back(tmp_path):
+    heard = _heard_out_of_sight(tmp_path, """
+at(4, note, "in-sight"); at(4.1, on_screen, False); at(5, note, "gone")
+at(5.1, on_screen, True); at(7, note, "back"); at(7.1, lambda: opened[0].close())""")
+    assert heard == {"in-sight": [], "gone": [GONE], "back": [GONE, BACK]}
+
+
+def test_the_monitor_hears_when_its_window_is_no_longer_painted(tmp_path):
+    heard = _heard_out_of_sight(tmp_path, """
+at(3.5, painted, False); at(8, note, "covered"); at(8.1, painted, True); at(9, note, "back")
+at(9.1, lambda: opened[0].close())""")
+    assert heard == {"covered": [GONE], "back": [GONE, BACK]}
+
+
+def test_a_monitor_started_out_of_sight_is_told_once_it_listens(tmp_path):
+    """The one before it crashed with its title up, the same one."""
+    heard = _heard_out_of_sight(tmp_path, """
+import os, signal
+at(2, lambda: setattr(opened[0], "_agent_farm_smoke", False))        # or it quits with its monitor
+at(3, on_screen, False)
+at(4, lambda: os.kill(opened[0]._agent_farm_pid, signal.SIGKILL))
+at(5, lambda: opened[0]._agent_farm_spawn()); at(7, note, "second"); at(7.1, lambda: opened[0].close())""")
+    assert heard == {"second": [GONE]}
 
 
 def _has_ended(pid) -> bool:

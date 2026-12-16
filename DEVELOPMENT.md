@@ -98,6 +98,16 @@ the release's `linux-package` job. Each platform module's tests are `tests/test_
 and what both apps carry (the icon's artwork) is in `resources/`. Both builds run `check_requirements.py`
 first, which holds them to one Python (`BUILD_PYTHON`).
 
+Both windows tell the monitor when nobody can see them (minimized, hidden, wholly behind others,
+on another desktop) and when they can be seen again, by the keys F34 and F35, which no keyboard
+has. In between the monitor draws nothing, which is over half of its work, and goes on with the
+rest: it reads the sessions, reports to agent-grange and keeps the title up (`AgentFarm.see`). A
+window speaks only while the monitor has a title set, since before that nothing is listening. The
+Mac says outright when a window cannot be seen. GTK 3 only says when one is minimized, so the Linux
+window also asks to be painted every five seconds: a desktop does not paint a window that is wholly
+covered. That holds on Wayland; on X11 it depends on the desktop, and one that paints all the same
+has a monitor that draws as before. So does any other terminal, iTerm2 say, which says nothing.
+
 Another platform, Windows say, is a sibling of these two: a `windows_desktop.py` with its
 `Desktop` and `SessionHost`, named in `current()`; a host app in `windows/`; a build script; and
 a workflow. A few places in the shared code still assume a Unix-like system, the same on the Mac
