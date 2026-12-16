@@ -31,6 +31,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import groupby
+from weakref import WeakKeyDictionary
 
 from rich.cells import cell_len
 from rich.style import Style
@@ -373,6 +374,22 @@ def is_shell_key(key) -> bool:
     return isinstance(key, str) and key.rsplit("/", 1)[-1].startswith("s:")
 
 
+def _looks(text: Text) -> tuple:
+    """All that says how a text is drawn. (Text's own == leaves out its base style.)"""
+    return text.plain, tuple(text.spans), text.style, text.justify, text.overflow, text.no_wrap
+
+
+class StillText(Static):
+    """A text that is drawn again only when it says something else. Every one here is made afresh
+    each second or so, mostly with the same words, and to Textual any update is a change: it
+    styles every row of the widget again, lays out the screen and sends all of it."""
+    def update(self, content="", *, layout: bool = True) -> None:
+        was = self.content
+        if isinstance(content, Text) and isinstance(was, Text) and _looks(content) == _looks(was):
+            return
+        super().update(content, layout=layout)
+
+
 class AgentTree(Tree):
     """One icon per row, in the row's state color. Agents get triangles, filled ▶ / ▼ when
     the row has children to fold and hollow ▷ when it has none; a shell, which never has
@@ -389,6 +406,17 @@ class AgentTree(Tree):
         super().__init__(*args, **kwargs)
         self.look_lookup = look_lookup or (lambda key: None)
         self.auto_expand = False           # selecting (a click on the name) never folds
+        self._shown: WeakKeyDictionary[TreeNode, tuple] = WeakKeyDictionary()     # row -> how it was last drawn
+
+    def show_row(self, node: TreeNode, label: Text, folds: bool) -> None:
+        """Give a row its label and whether it folds, and draw it again only if it looks any
+        different for that: nearly all rows are as they were a second ago. Its icon counts too,
+        whose color is the state's (render_label) and not in the label."""
+        looks = (_looks(label), self.look_lookup(node.data), folds)
+        if self._shown.get(node) != looks:
+            self._shown[node] = looks
+            node.allow_expand = folds
+            node.set_label(label)
 
     def render_label(self, node: TreeNode, base_style: Style, style: Style) -> Text:
         label = node._label.copy()
@@ -1684,7 +1712,7 @@ class SettingsScreen(Screen):
                 gh = getattr(self.app, "_gh_login", "")
                 yield Input(value=self.settings.grange_owner, max_length=39, id="grange-owner",
                             placeholder=f"{gh}, from gh" if gh else "your GitHub login")
-            yield Static("", id="grange-status")
+            yield StillText("", id="grange-status")
             yield Static(f"Only each session's name and state leave {desktop.current().this_machine}, "
                          "with your login as their owner. "
                          "A session is sent when its name matches a pattern that is on; a pattern matches "
@@ -1984,7 +2012,7 @@ class AgentFarm(App):
     def compose(self) -> ComposeResult:
         with Horizontal(id="body"):
             with Vertical(id="left"):                   # the tree, what expires, the selected row
-                yield Static(Text("starting…", style="dim"), id="fleet")
+                yield StillText(Text("starting…", style="dim"), id="fleet")
                 tree: Tree = AgentTree("Agent sessions", id="tree", look_lookup=self._look_for_key)
                 tree.show_root = False
                 tree.guide_depth = GUIDE_DEPTH
@@ -1993,20 +2021,20 @@ class AgentFarm(App):
                 expiring.styles.height = BOTTOM_ROWS
                 yield expiring
                 with WheelScroll(id="detail"):          # text longer than the pane scrolls
-                    yield Static("", id="detail-body")
+                    yield StillText("", id="detail-body")
             yield Divider(id="divider")
             with Vertical(id="usage"):                  # the two charts stay put; the usage graph scrolls below
                 with Vertical(id="charts"):
-                    farm = Static("", id="farm")
+                    farm = StillText("", id="farm")
                     farm.styles.height = FARM_ROWS      # a fixed height: the graphs below never jump
                     yield farm
-                    band = Static("", id="grange-chart", classes="hidden")
+                    band = StillText("", id="grange-chart", classes="hidden")
                     band.styles.height = GRANGE_ROWS
                     band.tooltip = GRANGE_TIP
                     yield band
-                    yield Static("", id="projects")
+                    yield StillText("", id="projects")
                 with WheelScroll(id="usage-scroll"):
-                    yield Static("", id="usage-body")
+                    yield StillText("", id="usage-body")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -2395,7 +2423,7 @@ class AgentFarm(App):
     def _ikey(inst: Instance) -> str:
         return f"i:{inst.pid}"          # pid, not session id: a stale registry entry can share one
 
-    def _upsert_instance(self, tree: Tree, inst: Instance, now: float, width: int,
+    def _upsert_instance(self, tree: AgentTree, inst: Instance, now: float, width: int,
                          seen: set[str], expanded: dict[str, bool] | None = None) -> TreeNode:
         """Add or refresh one head-agent row and everything under it, in a fixed order: its
         own shells, its current-run subagents (each with its shells), the archive last. A
@@ -2409,15 +2437,13 @@ class AgentFarm(App):
         label = instance_label(inst, now, self.settings.show_status_text, self._name_width(0),
                                self._strip_width)
         label.truncate(width, overflow="ellipsis")
-        if node is None:
-            node = tree.root.add(label, data=key, expand=expanded.get(key, True))
-            self.nodes[key] = node
-        else:
-            node.set_label(label)
         current = [a for a in inst.agents if not a.archived]
         archived = [a for a in inst.agents if a.archived]
         own = shell_rows(inst.own_shells, now)
-        node.allow_expand = bool(current or archived or own)
+        if node is None:
+            node = tree.root.add(label, data=key, expand=expanded.get(key, True))
+            self.nodes[key] = node
+        tree.show_row(node, label, folds=bool(current or archived or own))
         gkey = f"{key}/archived"
         group = self.nodes.get(gkey)
         if group is not None and group.parent is not node:
@@ -2444,7 +2470,7 @@ class AgentFarm(App):
             if snode is None:
                 self.nodes[skey] = parent.add_leaf(slabel, data=skey, before=before)
             else:
-                snode.set_label(slabel)
+                tree.show_row(snode, slabel, folds=False)
 
         def upsert_agent(a: Agent, parent: TreeNode, depth: int, before: TreeNode | None = None) -> None:
             akey = f"{key}/a:{a.agent_id}"
@@ -2459,10 +2485,9 @@ class AgentFarm(App):
                                    allow_expand=bool(rows))
                 self.nodes[akey] = anode
             else:
-                anode.set_label(alabel)
                 if rows and not anode.allow_expand:
                     anode.expand()               # its first shell: show it, even if folded before
-                anode.allow_expand = bool(rows)
+                tree.show_row(anode, alabel, folds=bool(rows))
             for sh in rows:
                 upsert_shell(sh, anode, akey, depth + 1)
 
@@ -2484,13 +2509,13 @@ class AgentFarm(App):
                    if stopped == len(archived) else "earlier runs, or stopped over a day ago")
             glabel.append(f"{why} · logs only", style=_styled("italic", dark.summary))
             glabel.truncate(width - tree.guide_depth, overflow="ellipsis")
+            seen.add(gkey)
+            self.objects[gkey] = ArchiveGroup(inst, archived)
             if group is None:
                 group = node.add(glabel, data=gkey, expand=expanded.get(gkey, False))
                 self.nodes[gkey] = group
             else:
-                group.set_label(glabel)
-            seen.add(gkey)
-            self.objects[gkey] = ArchiveGroup(inst, archived)
+                tree.show_row(group, glabel, folds=True)
             for a in archived:
                 upsert_agent(a, group, 2)
         # (a group with nothing left in it, and rows that ended, go in the stale-key sweep)
@@ -2512,7 +2537,7 @@ class AgentFarm(App):
                 node.expand()
                 log.info("auto-expanded %s: subagent update from %s", inst.name or inst.pid, ", ".join(changed))
 
-    def _rebuild_tree(self, tree: Tree, instances: list[Instance], now: float, width: int) -> None:
+    def _rebuild_tree(self, tree: AgentTree, instances: list[Instance], now: float, width: int) -> None:
         """Re-create the rows in `instances` order, keeping the cursor on the same
         instance and each row's fold state. Only called when the order changed."""
         cursor_key = tree.cursor_node.data if tree.cursor_node is not None else None
@@ -2556,7 +2581,7 @@ class AgentFarm(App):
         self.last_snapshot_at = now
         self._grange_tick()                         # before the tree: it pushes under the settings too
         try:
-            tree = self.query_one("#tree", Tree)
+            tree = self.query_one("#tree", AgentTree)
         except NoMatches:          # a snapshot landed after the screen was torn down
             return
         if self.in_sight:
@@ -2564,7 +2589,7 @@ class AgentFarm(App):
         self._set_window_title(window_title(instances))
         self._limits_on_snapshot(instances)
 
-    def _draw_sessions(self, tree: Tree, instances: list[Instance], now: float) -> None:
+    def _draw_sessions(self, tree: AgentTree, instances: list[Instance], now: float) -> None:
         """The session list, the fleet line above it and the detail pane under it."""
         self._apply_detail_visibility()
         width = max(30, tree.size.width - 4)        # labels are clipped to fit, no h-scroll

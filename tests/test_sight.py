@@ -21,7 +21,9 @@ GONE, BACK = "\x1b[57397u", "\x1b[57398u"
 
 
 def inst(pid, name, status="idle"):
-    return Instance(pid=pid, session_id=f"s{pid}", name=name, alive=True, status=status)
+    now = time.time()                                    # its age shows in its row and under it, to the second
+    return Instance(pid=pid, session_id=f"s{pid}", name=name, alive=True, status=status, started_at=now,
+                    status_since=now)
 
 
 def says(app, sent: str) -> None:
@@ -72,7 +74,7 @@ def test_out_of_sight_nothing_is_drawn_and_back_in_sight_it_is_drawn_at_once_wit
     async def steps(app, pilot):
         done.clear()
         await pilot.pause(1.3)
-        assert "row" in done and "fleet" in done and "detail-body" in done      # in sight: every second
+        assert "detail-body" in done                     # in sight: every second
         says(app, GONE)
         await pilot.pause()
         done.clear()
@@ -86,7 +88,7 @@ def test_out_of_sight_nothing_is_drawn_and_back_in_sight_it_is_drawn_at_once_wit
         says(app, BACK)
         await pilot.pause()
         assert app.in_sight and any("pasture" in row for row in rows(app))
-        assert {"fleet", "detail-body", "usage-body", "projects"} <= set(done)
+        assert {"fleet", "detail-body"} <= set(done)
     drive(steps, farm)
 
 
@@ -153,6 +155,7 @@ def test_the_settings_rest_too_and_the_monitor_under_them_comes_back(monkeypatch
     async def steps(app, pilot):
         await pilot.press("s")
         await pilot.pause(0.2)
+        app.grange_words = lambda: f"accepted at {time.time()}"          # it moves with the clock
         done.clear()
         await pilot.pause(1.2)
         assert "grange-status" in done
