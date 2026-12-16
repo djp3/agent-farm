@@ -22,6 +22,8 @@ ALLOWED = {"SessionStart", "UserPromptSubmit", "PreModelRequest", "PermissionReq
            "PostToolUse", "Stop", "Interrupt", "SessionEnd"}
 HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreModelRequest", "PermissionRequest",
                "PostToolUse", "Stop", "Interrupt", "SessionEnd")
+TRIM_OVER_BYTES = 4 * 1024 * 1024      # an events file larger than this loses its oldest rows,
+TRIM_TO_BYTES = 2 * 1024 * 1024        # down to this many bytes: as much as codex_sessions reads
 HOOK_MARKER = "Reporting Codex session state to agent-farm"
 
 
@@ -44,13 +46,16 @@ def record(event: object, path: Path) -> bool:
         "received_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        os.write(fd, (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"))
-    finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_APPEND | os.O_RDWR, 0o600), "a+b") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)           # until it closes
+        f.write((json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"))
+        f.flush()
+        if f.seek(0, os.SEEK_END) > TRIM_OVER_BYTES:
+            f.seek(-TRIM_TO_BYTES, os.SEEK_END)
+            f.readline()                        # the rest of a row cut in two
+            recent = f.read()
+            f.truncate(0)                       # in place: a hook waiting for the lock has this file open
+            f.write(recent)
     return True
 
 

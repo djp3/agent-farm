@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import atexit
+import fcntl
 import select
 import subprocess
 import threading
@@ -177,43 +178,76 @@ def _parse_time(value: object) -> float | None:
         return None
 
 
-def _read_events(now: float | None = None) -> dict[str, dict]:
-    """Each session's last event among the recent ones; malformed rows are ignored fail-closed.
-    The hook appends under a lock, so a later row is a later event, whatever its time says: the
-    clock can be set back, and a time that cannot be read says nothing."""
-    now = time.time() if now is None else now
-    latest: dict[str, dict] = {}
-    try:
-        with EVENTS_FILE.open("rb") as f:
-            f.seek(0, os.SEEK_END)
-            size = f.tell()
-            f.seek(max(0, size - EVENT_TAIL_BYTES))
-            raw = f.read(EVENT_TAIL_BYTES)
-        if size > EVENT_TAIL_BYTES:
-            first_newline = raw.find(b"\n")
-            raw = raw[first_newline + 1:] if first_newline >= 0 else b""
-    except OSError:
-        return latest
-    for line in raw.splitlines():
+class _Events:
+    """The events file, followed: each read takes in only what was written since the last one.
+    The hook trims the file in place now and then, so what comes before the place reached is
+    compared with what was there; when it is not the same, the file is read afresh."""
+
+    def __init__(self, path):
+        self.path = path
+        self.latest: dict[str, dict] = {}       # each session's last event
+        self.offset = 0
+        self.before = b""                       # the bytes just before the offset
+
+    def read(self, now: float) -> dict[str, dict]:
+        try:
+            with self.path.open("rb") as f:
+                fcntl.flock(f, fcntl.LOCK_SH)   # never while the hook is trimming it
+                size = f.seek(0, os.SEEK_END)
+                f.seek(self.offset - len(self.before))
+                if (size < self.offset or f.read(len(self.before)) != self.before
+                        or not self.offset and size > EVENT_TAIL_BYTES):
+                    self.latest, self.before = {}, b""
+                    self.offset = max(0, size - EVENT_TAIL_BYTES)
+                    f.seek(self.offset)
+                    if self.offset:
+                        self.offset += len(f.readline())        # the rest of a row cut in two
+                raw = f.read(size - self.offset)
+        except OSError:
+            self.__init__(self.path)            # gone, so are its sessions
+            return self.latest
+        raw = raw[:raw.rfind(b"\n") + 1]        # a row still being written is for the next read
+        if raw:
+            self.offset += len(raw)
+            self.before = (self.before + raw)[-256:]
+            for line in raw.splitlines():
+                self._take(line, now)
+        return self.latest
+
+    def _take(self, line: bytes, now: float) -> None:
+        """The hook appends under a lock, so a later row is a later event, whatever its time
+        says: the clock can be set back, and a time that cannot be read says nothing. Malformed
+        rows are ignored fail-closed."""
         try:
             event = json.loads(line)
         except (ValueError, UnicodeDecodeError):
-            continue
+            return
         if not isinstance(event, dict):
-            continue
+            return
         sid, name = event.get("session_id"), event.get("event")
         received = _parse_time(event.get("received_at"))
         if not isinstance(sid, str) or not sid or not isinstance(name, str) or name not in _ALLOWED_EVENTS:
-            continue
-        if name == "SessionStart" and event.get("source") == "compact" and sid in latest:
-            continue                        # Codex shortened the conversation; the turn goes on
+            return
+        prior = self.latest.get(sid)
+        if name == "SessionStart" and event.get("source") == "compact" and prior:
+            return                              # Codex shortened the conversation; the turn goes on
         invalid_time = received is None
         received = now if invalid_time else received
-        approvals = _approvals_after(latest[sid]["_approvals"] if sid in latest else {}, event, received)
-        latest[sid] = {"event": name, "turn_id": event.get("turn_id"), "_approvals": approvals,
-                       "source": event.get("source"),
-                       "_received_ts": received, "_invalid_time": invalid_time}
-    return latest
+        self.latest[sid] = {"event": name, "turn_id": event.get("turn_id"),
+                            "_approvals": _approvals_after(prior["_approvals"] if prior else {}, event, received),
+                            "source": event.get("source"),
+                            "_received_ts": received, "_invalid_time": invalid_time}
+
+
+_events: _Events | None = None
+
+
+def _read_events(now: float | None = None) -> dict[str, dict]:
+    """Each session's last event among the recent ones."""
+    global _events
+    if _events is None or _events.path != EVENTS_FILE:
+        _events = _Events(EVENTS_FILE)
+    return _events.read(time.time() if now is None else now)
 
 
 def _approvals_after(approvals: dict[str, float], event: dict, received: float) -> dict[str, float]:

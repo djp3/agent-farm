@@ -95,7 +95,7 @@ fields, but agent-farm stores only these fields in `codex-events.jsonl`, in
 - the hook event name and local receipt time;
 - the session source on `SessionStart` only.
 
-A new event file is created with owner-only permissions; the hook does not change permissions on
+The file is trimmed to its most recent 2 MB when it passes 4 MB. A new event file is created with owner-only permissions; the hook does not change permissions on
 an existing file. It does not store prompt text, tool arguments, working-folder paths, or transcript
 content. agent-farm asks the local app-server
 for the title and working folder of the exact observed session ID; it does not request turns or

@@ -108,8 +108,8 @@ and Linux, and would move behind the interface then:
 - `grange._time_limit` bounds a slow pattern with `SIGALRM`
 - `main.AgentFarm.on_mount` quits on `SIGHUP` as well as `SIGTERM`
 - `grange` reads gh's login from `~/.config/gh` (`GH_CONFIG_DIR` overrides it)
-- `codex_status_hook.record` locks the events file with `fcntl`, and `codex_sessions` waits on
-  the app-server's pipe with `select`
+- `codex_status_hook.record` and `codex_sessions` lock the events file with `fcntl`, and the
+  latter waits on the app-server's pipe with `select`
 
 ## Linux development
 

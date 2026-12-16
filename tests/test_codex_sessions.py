@@ -434,3 +434,62 @@ def test_a_codex_that_does_not_answer_never_holds_up_the_refresh(tmp_path, monke
     rows = codex_sessions.snapshot(now=103)
     assert [(i.name, i.status) for i in rows] == [(f"title of thr_{n}", "idle") for n in range(50)]
     assert codex_sessions._resolver is None              # nothing is due, so no thread is kept
+
+
+def test_only_what_was_written_since_is_read_again(tmp_path, monkeypatch):
+    target, taken = tmp_path / "events.jsonl", []
+    take = codex_sessions._Events._take
+    monkeypatch.setattr(codex_sessions._Events, "_take", lambda self, line, now: taken.append(line) or take(self, line, now))
+    events = codex_sessions._Events(target)
+    assert events.read(101) == {}                        # no file yet
+    _write(target, ("UserPromptSubmit", 100))
+    assert events.read(101)["thr_1"]["event"] == "UserPromptSubmit" and len(taken) == 1
+    events.read(102)
+    assert len(taken) == 1                               # nothing new, so nothing is parsed
+    row = json.dumps({"session_id": "thr_1", "event": "Stop", "received_at": _ts(103)}) + "\n"
+    with target.open("a") as f:
+        f.write(row[:30])
+    assert events.read(104)["thr_1"]["event"] == "UserPromptSubmit"    # half a row waits for its end
+    with target.open("a") as f:
+        f.write(row[30:])
+    assert events.read(105)["thr_1"]["event"] == "Stop" and len(taken) == 2
+    _write(target, ("PermissionRequest", 100), ("Interrupt", 101), ("SessionEnd", 102), ("SessionStart", 106))
+    assert events.read(107)["thr_1"]["event"] == "SessionStart"        # another file in its place
+    target.unlink()
+    assert events.read(108) == {}
+
+
+def test_the_hook_trims_the_file_and_the_reader_carries_on(tmp_path, monkeypatch):
+    target = tmp_path / "events.jsonl"
+    monkeypatch.setattr(codex_status_hook, "TRIM_OVER_BYTES", 20_000)
+    monkeypatch.setattr(codex_status_hook, "TRIM_TO_BYTES", 10_000)
+    events, trimmed, size = codex_sessions._Events(target), 0, 0
+    for n in range(400):
+        assert codex_status_hook.record({"hook_event_name": "Stop", "session_id": f"thr_{n}"}, target)
+        assert list(events.read(time.time()))[-1] == f"thr_{n}"        # never loses its place
+        trimmed, size = trimmed + (target.stat().st_size < size), target.stat().st_size
+        assert size <= 20_000
+    assert trimmed > 2
+    rows = [json.loads(line) for line in target.read_text().splitlines()]             # every row whole
+    assert [row["session_id"] for row in rows] == [f"thr_{n}" for n in range(400 - len(rows), 400)]
+
+
+def test_hooks_that_run_at_once_lose_no_event_while_trimming(tmp_path):
+    target = tmp_path / "events.jsonl"
+    code = ("import sys, codex_status_hook as h; from pathlib import Path; h.TRIM_OVER_BYTES, h.TRIM_TO_BYTES = 9000, 8000\n"
+            "for n in range(60): h.record({'hook_event_name': 'Stop', 'session_id': f'{sys.argv[2]}_{n}'}, Path(sys.argv[1]))")
+    running = [subprocess.Popen([sys.executable, "-c", code, str(target), str(k)], cwd=ROOT) for k in range(5)]
+    assert [p.wait(30) for p in running] == [0] * 5
+    ids = [json.loads(line)["session_id"] for line in target.read_text().splitlines()]
+    for k in range(5):                                   # each one's own last rows, in order, with no gap
+        mine = [int(i.split("_")[1]) for i in ids if i.startswith(f"{k}_")]
+        assert mine == list(range(60 - len(mine), 60))
+
+
+def test_only_the_recent_part_of_a_large_file_is_read(tmp_path, monkeypatch):
+    target = tmp_path / "events.jsonl"
+    target.write_text("".join(json.dumps({"session_id": f"thr_{n}", "event": "Stop", "received_at": _ts(100)}) + "\n"
+                              for n in range(1000)))
+    monkeypatch.setattr(codex_sessions, "EVENT_TAIL_BYTES", 5000)
+    got = list(codex_sessions._Events(target).read(101))
+    assert got == [f"thr_{n}" for n in range(1000 - len(got), 1000)] and 10 < len(got) < 100
