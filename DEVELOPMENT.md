@@ -30,7 +30,7 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 | `linux/` | the GTK/VTE host app (`agent_farm.py`, run by the system's `python3`) and its desktop entry |
 | `resources/` | what both apps carry: the icon's rooster artwork and its license notice |
 | `packaging/` | the PyInstaller spec, shared by both platforms; `macos/` the hardened-runtime entitlements for the Python side, `debian/` the Debian package's control file |
-| `scripts/` | `build_app.sh`, `sign_app.sh`, `release.sh`, `sparkle_tools.sh`, `make_icon.swift`; `build_deb.sh` for Linux; `check_requirements.py`, which both builds run first |
+| `scripts/` | `build_app.sh`, `sign_app.sh`, `release.sh`, `sparkle_tools.sh`, `make_icon.swift`; `build_deb.sh` for Linux, and `attach_deb.sh`, which has each release's `.deb` built and attached; `check_requirements.py`, which both builds run first |
 | `.github/workflows/release.yml` | the same release, run on GitHub's macOS runner |
 | `.github/workflows/macos-ci.yml` | on every pull request: the tests, and an ad-hoc-signed build of the app, on GitHub's macOS runner |
 | `.github/workflows/linux-ci.yml` | on every pull request: the tests, and the Debian package build, on Ubuntu 24.04 |
@@ -245,7 +245,8 @@ workflow on GitHub uses `actions/setup-python`, whose Python targets older macOS
 ## Releasing
 
 Each release is a tag `v<VERSION>` and a GitHub release carrying `agent-farm-<VERSION>.zip`
-and `appcast.xml`. Installed apps poll
+and `appcast.xml` for the Mac, and `agent-farm_<VERSION>_amd64.deb` for Linux. Installed Mac
+apps poll
 `https://github.com/djp3/agent-farm/releases/latest/download/appcast.xml`, which GitHub
 redirects to the newest non-prerelease release, so creating the release is what ships the
 update. Sparkle compares `CFBundleVersion`, which is `VERSION`, so bump it every release.
@@ -284,13 +285,17 @@ update. Sparkle compares `CFBundleVersion`, which is `VERSION`, so bump it every
     git add VERSION release-notes && git commit -m "Release 0.2.0" && git push
     scripts/release.sh
 
-For a release created locally with `scripts/release.sh`, attach its Linux package after the
-release is published by dispatching the Linux-only job on that tag:
+Once the Mac release is out, the script has the Linux package built and attached:
+`scripts/attach_deb.sh` runs the **Release** workflow's Linux job on its own, from the tag just
+published, on GitHub's Ubuntu runner (a Mac cannot build the `.deb`). It waits for that run and
+checks that the release then carries `agent-farm_<VERSION>_amd64.deb`, so a release ends with
+both or says what is missing. If the Linux part fails, the Mac release stays out, and the
+script ends with an error that says how to try again:
 
-    gh workflow run release.yml --ref "v$(tr -d '[:space:]' < VERSION)" -f linux_only=true
+    scripts/attach_deb.sh v0.2.0       # builds the .deb from that tag and attaches it, replacing one already there
 
 A release started from the GitHub Actions **Release** workflow builds and attaches the `.deb`
-automatically after the Mac release job completes.
+with that workflow's own Linux job, after its Mac job.
 
 The script refuses to run with uncommitted changes, an existing tag or no notes file, and
 before it builds anything it checks Sparkle's tools against their pinned hashes and the

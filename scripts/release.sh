@@ -6,6 +6,8 @@
 # Reads VERSION, builds dist/agent-farm.app signed with a Developer ID, notarizes and
 # staples it, zips it, writes a Sparkle appcast signed with the agent-farm EdDSA key,
 # tags v<VERSION>, and creates the GitHub release with the zip and appcast.xml attached.
+# Then it has the Linux package built from that tag on GitHub's Ubuntu runner and attached to
+# the same release (scripts/attach_deb.sh), and waits until it is there.
 # The key signs twice: the zip, and the appcast itself, which the app takes only when signed
 # (SURequireSignedFeed in macos/Info.plist). The notes in release-notes/<VERSION>.md go into
 # the appcast, where Sparkle's update window shows them, and onto the GitHub release.
@@ -161,3 +163,11 @@ if ! gh release create "$TAG" --repo "$REPO" --title "agent-farm $VERSION" --gen
 fi
 echo
 echo "released: https://github.com/$REPO/releases/tag/$TAG"
+
+# Every release carries the Linux package too, built from the tag just published. In GitHub
+# Actions the Release workflow's own linux-package job builds it, after this script.
+if [ "${GITHUB_ACTIONS:-}" != true ]; then
+    step "linux package"
+    scripts/attach_deb.sh "$TAG" \
+        || die "the Mac release $TAG is out, but its Linux package is not attached; try again with: scripts/attach_deb.sh $TAG"
+fi
