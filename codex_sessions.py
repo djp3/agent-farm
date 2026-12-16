@@ -261,7 +261,7 @@ def _read_metadata(session_id: str, now: float) -> dict | None:
     if cached and now - cached[0] < METADATA_TTL_S:
         return cached[1]
     client = _app_server()
-    metadata = None
+    metadata = cached[1] if cached else None    # what it last said, when it cannot say now
     if client:
         try:
             metadata = client.metadata(session_id)

@@ -371,3 +371,31 @@ def test_a_session_of_the_command_line_tool_is_not_called_a_desktop_one():
         assert made(**other).is_codex_app, other
     # shared with the team like any other
     assert grange.report([made(source="cli")], [{"pattern": "orchard", "enabled": True}], "joao")[1] == 1
+
+
+def test_a_lookup_that_fails_keeps_the_title_codex_last_gave(monkeypatch):
+    class Codex:
+        proc = None
+        reply: object = {"name": "acme-web-pr-98", "cwd": "/repo"}
+
+        def metadata(self, session_id):
+            if isinstance(self.reply, Exception):
+                raise self.reply
+            return self.reply
+
+        def close(self):
+            pass
+
+    codex = Codex()
+    monkeypatch.setattr(codex_sessions, "_metadata_cache", {})
+    monkeypatch.setattr(codex_sessions, "_server_retry_after", 0.0)
+    monkeypatch.setattr(codex_sessions, "_app_server", lambda: codex)
+    step = codex_sessions.METADATA_TTL_S + 1
+    assert codex_sessions._read_metadata("thr_1", 0)["name"] == "acme-web-pr-98"
+    codex.reply = TimeoutError()
+    assert codex_sessions._read_metadata("thr_1", step)["name"] == "acme-web-pr-98"
+    monkeypatch.setattr(codex_sessions, "_app_server", lambda: None)                 # put off, or not installed
+    assert codex_sessions._read_metadata("thr_1", 2 * step)["name"] == "acme-web-pr-98"
+    codex.reply = None                                                              # it answers: no such thread
+    monkeypatch.setattr(codex_sessions, "_app_server", lambda: codex)
+    assert codex_sessions._read_metadata("thr_1", 3 * step) is None
