@@ -200,6 +200,8 @@ def _read_events(now: float | None = None) -> dict[str, dict]:
         received = _parse_time(event.get("received_at"))
         if not isinstance(sid, str) or not sid or not isinstance(name, str) or name not in _ALLOWED_EVENTS:
             continue
+        if name == "SessionStart" and event.get("source") == "compact" and sid in latest:
+            continue                        # Codex shortened the conversation; the turn goes on
         invalid_time = received is None
         received = now if invalid_time else received
         latest[sid] = {"event": name, "turn_id": event.get("turn_id"),

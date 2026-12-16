@@ -105,7 +105,7 @@ transcript items. The working folder is local metadata and is not sent to agent-
 | `PermissionRequest` | `waiting` |
 | `Stop`, `Interrupt` | `idle` |
 | `SessionEnd` | `dead` |
-| `SessionStart` | Does not establish a state; the session remains `unknown` until another event |
+| `SessionStart` | Does not establish a state; the session remains `unknown` until another event. After Codex compacts a conversation, the state stays what it was |
 
 A busy state becomes `unknown` after 15 minutes without another event. Waiting remains until
 another event or 30 minutes pass. Missing, invalid, expired, or unresolved state is `unknown`

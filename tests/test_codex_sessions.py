@@ -283,3 +283,11 @@ def test_the_last_event_written_wins_whatever_its_time_says(state):
     assert state(("PermissionRequest", "garbage"), ("UserPromptSubmit", 100), now=101) == "busy"
     # the clock is set back ten minutes after the approval was asked for
     assert state(("PermissionRequest", 700), ("Stop", 100), now=101) == "idle"
+
+
+def test_compacting_the_conversation_does_not_change_the_state(state):
+    compact = ("SessionStart", 101, {"source": "compact"})
+    assert state(("UserPromptSubmit", 100), compact, now=102) == "busy"
+    assert state(("Stop", 100), compact, now=102) == "idle"
+    assert state(compact, now=102) == "unknown"                     # nothing known before it
+    assert state(("Stop", 100), ("SessionStart", 101, {"source": "resume"}), now=102) == "unknown"
