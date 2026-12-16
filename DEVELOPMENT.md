@@ -14,8 +14,8 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 | `main.py` | the Textual app: tree, detail pane, expiring pane, fleet line, usage panel, settings screen |
 | `collector.py` | the passive data layer: registry, transcripts, subagents, the shells under each session, and git; which tab or window holds a session comes from the platform's session host; `python collector.py` prints a one-shot dump |
 | `codex_sessions.py`, `codex_status_hook.py` | metadata-only Codex lifecycle hook recorder and the app-server client that resolves exact observed session IDs to titles and working folders; never requests turns or transcript items. Shared by every platform: which `codex` to run comes from `desktop.py`, and where the events are kept from `apppaths.codex_events_file()` |
-| `desktop.py` | the platform interface: `Desktop` (where the packaged app keeps its files, which git, where Claude Code keeps its sign-in, the window's wording) and `SessionHost` (what sessions run in, and bringing one forward); `current()` picks this computer's. See [Platforms](#platforms) |
-| `mac_desktop.py` | the Mac's side: the iTerm2 tab map over one Python API connection that follows iTerm2's layout announcements (`it2` only as a focus fallback), the Claude app, the Keychain, `~/Library`, Homebrew's or Apple's git |
+| `desktop.py` | the platform interface: `Desktop` (where the packaged app keeps its files, which git, where Claude Code keeps its sign-in, the process table, the window's wording) and `SessionHost` (what sessions run in, and bringing one forward); `current()` picks this computer's. See [Platforms](#platforms) |
+| `mac_desktop.py` | the Mac's side: the iTerm2 tab map over one Python API connection that follows iTerm2's layout announcements (`it2` only as a focus fallback), the Claude app, the Keychain, `~/Library`, the process table in one kernel call, Homebrew's or Apple's git |
 | `linux_desktop.py` | Linux's side: best-effort X11 window focus (`wmctrl`, `xprop`), the credentials file, the XDG folders, git (apt's, then `/usr/local`'s) |
 | `helpers.py` | the few helpers the collector shares with the platform modules |
 | `usage.py` | incremental transcript scanner behind the usage panel: daily tokens and cost, and when each agent was running over the last day, background commands included |
@@ -103,8 +103,9 @@ Another platform, Windows say, is a sibling of these two: a `windows_desktop.py`
 a workflow. A few places in the shared code still assume a Unix-like system, the same on the Mac
 and Linux, and would move behind the interface then:
 
-- `collector.Collector._ttys_for` finds each session's terminal with `/bin/ps` (without it the
-  map is empty, and `SessionHost.locate` gets the session's process to go by instead)
+- `collector.Collector._ttys_for` finds each session's terminal with `/bin/ps` when
+  `Desktop.process_table` does not say it (without `ps` the map is empty, and
+  `SessionHost.locate` gets the session's process to go by instead)
 - `grange._time_limit` bounds a slow pattern with `SIGALRM`
 - `main.AgentFarm.on_mount` quits on `SIGHUP` as well as `SIGTERM`
 - `grange` reads gh's login from `~/.config/gh` (`GH_CONFIG_DIR` overrides it)

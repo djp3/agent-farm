@@ -7,8 +7,10 @@ import asyncio
 import json
 import time
 
+import collector
 import main
 from collector import Agent, Collector, Instance, Shell, TranscriptState, _shell_command
+from desktop import Proc
 from ordering import get_ordering
 
 WRAPPER = ("source /Users/x/.claude/shell-snapshots/snapshot-zsh-1-ab.sh 2>/dev/null || true && "
@@ -23,7 +25,7 @@ def wrapped(cmd: str) -> str:
 
 class FakeProc:
     def __init__(self, pid, ppid, argv, started=1000.0, error=None):
-        self.info = {"pid": pid, "ppid": ppid, "name": argv[0].rsplit("/", 1)[-1] if argv else "?"}
+        self.row = Proc(pid, ppid, argv[0].rsplit("/", 1)[-1] if argv else "?")
         self._argv, self._started, self._error = argv, started, error
 
     def cmdline(self):
@@ -41,7 +43,7 @@ def test_the_command_comes_out_of_the_wrapper_unquoted():
     assert _shell_command("something else entirely") == "something else entirely"
 
 
-def test_only_command_shells_under_a_live_head_count():
+def test_only_command_shells_under_a_live_head_count(monkeypatch):
     procs = [
         FakeProc(20, 10, ["/bin/zsh", "-c", wrapped("npm test")], started=500.0),
         FakeProc(21, 10, ["caffeinate", "-i", "-t", "300"]),                  # Claude Code's own helper
@@ -50,7 +52,8 @@ def test_only_command_shells_under_a_live_head_count():
         FakeProc(24, 10, ["/bin/zsh"], error=PermissionError("gone")),          # unreadable: skipped
         FakeProc(25, 11, ["/bin/bash", "-c", wrapped("sleep 60")]),
     ]
-    found = Collector._shells_under(procs, {10, 11})
+    monkeypatch.setattr(collector.psutil, "Process", {p.row.pid: p for p in procs}.__getitem__)
+    found = Collector._shells_under([p.row for p in procs], {10, 11})
     assert [(s.pid, s.command, s.started) for s in found[10]] == [(20, "npm test", 500.0)]
     assert [s.command for s in found[11]] == ["sleep 60"]
 

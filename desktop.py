@@ -20,14 +20,34 @@ what else it brings and where the shared code still assumes a Unix-like system.
 """
 from __future__ import annotations
 
+import logging
+import os
 import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
+
+from helpers import Debounce
+
+try:
+    import psutil
+except ImportError:  # pragma: no cover
+    psutil = None
 
 if TYPE_CHECKING:                       # only for the annotations: the collector imports this module
     from collector import Instance
+
+log = logging.getLogger("agent_farm.desktop")
+_debounce = Debounce(every_s=24 * 3600)      # the slow way to the process table works too: say so once a day
+
+
+class Proc(NamedTuple):
+    """One process, as the process table has it."""
+    pid: int
+    ppid: int
+    name: str                # the system may cut a long one short (the Mac after 16 characters)
+    tty: str | None = None   # its terminal ("/dev/ttys003"), "" for none, None when the table does not say
 
 
 @dataclass(frozen=True)
@@ -113,6 +133,30 @@ class Desktop(ABC):
         it there, as (text, why not) with exactly one set. Claude Code falls back to its
         credentials file, and so does the caller; with no store there is only the file."""
         return None, "Claude Code credentials file not found"
+
+    def read_process_table(self) -> list[Proc] | None:
+        """Every process, the quickest way this system has, terminals included; None when there
+        is no such way here. It may raise: process_table() has another way."""
+        return None
+
+    def process_table(self) -> list[Proc]:
+        """Every process on the computer, read once a second. The platform's quick way counts
+        only if this process is in it, under its own parent: the system may have changed how it
+        lays the table out. psutil works anywhere, but makes several calls for each process."""
+        try:
+            procs = self.read_process_table()
+            if procs is not None:
+                me = os.getpid(), os.getppid()
+                if any(p[:2] == me for p in procs):
+                    return procs
+                raise ValueError("agent-farm itself is not in it, under its parent")
+        except Exception as e:
+            if _debounce.ok("process table"):
+                log.warning("the quick way to read the process table failed, the other costs more CPU: %r", e)
+        if psutil is None:
+            return []
+        return [Proc(p.info["pid"], p.info["ppid"], p.info["name"] or "")
+                for p in psutil.process_iter(["pid", "ppid", "name"])]
 
     @abstractmethod
     def session_host(self) -> SessionHost:
