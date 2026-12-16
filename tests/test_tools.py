@@ -21,6 +21,7 @@ def _fake_run(answers):
 
 
 def test_homebrew_git_preferred(monkeypatch):
+    monkeypatch.setattr(collector.sys, "platform", "darwin")
     run, calls = _fake_run({"/opt/homebrew/bin/brew": "/opt/homebrew\n"})
     monkeypatch.setattr(collector.subprocess, "run", run)
     monkeypatch.setattr(os.path, "exists", lambda p: p == "/opt/homebrew/bin/brew")
@@ -30,6 +31,7 @@ def test_homebrew_git_preferred(monkeypatch):
 
 
 def test_apple_git_when_tools_installed_and_no_brew(monkeypatch):
+    monkeypatch.setattr(collector.sys, "platform", "darwin")
     run, calls = _fake_run({"/usr/bin/xcode-select": "/Library/Developer/CommandLineTools\n"})
     monkeypatch.setattr(collector.subprocess, "run", run)
     monkeypatch.setattr(os.path, "exists", lambda p: False)
@@ -38,6 +40,7 @@ def test_apple_git_when_tools_installed_and_no_brew(monkeypatch):
 
 
 def test_no_git_when_tools_missing(monkeypatch):
+    monkeypatch.setattr(collector.sys, "platform", "darwin")
     run, calls = _fake_run({})                                     # xcode-select -p fails
     monkeypatch.setattr(collector.subprocess, "run", run)
     monkeypatch.setattr(os.path, "exists", lambda p: False)
@@ -72,6 +75,7 @@ def test_iterm_focus_activates_the_app_before_selecting_the_session(monkeypatch)
     activated through Launch Services first and the session is focused second."""
     run, calls = _fake_run({collector.OPEN: "", collector.IT2: ""})
     monkeypatch.setattr(collector.subprocess, "run", run)
+    monkeypatch.setattr(os.path, "exists", lambda path: path == collector.IT2)
     m = collector.ITerm2Map()
     m.available = True
     assert m.focus("SESSION-1", "label") == (True, "")
@@ -87,3 +91,39 @@ def test_iterm_focus_stops_when_activation_fails(monkeypatch):
     ok, why = m.focus("SESSION-1", "label")
     assert ok is False and why
     assert calls == [[collector.OPEN, "-b", collector.ITERM_BUNDLE_ID]]   # no focus after a failed activation
+
+
+def test_linux_collector_uses_linux_tools_and_never_starts_iterm(monkeypatch):
+    monkeypatch.setattr(collector.sys, "platform", "linux")
+    monkeypatch.setattr(collector.ITerm2Map, "start_background",
+                        lambda self: (_ for _ in ()).throw(AssertionError("iTerm API must not start")))
+    c = collector.Collector()
+    c.start()
+    assert collector.find_git() == collector.linux_desktop.find_git()
+    monkeypatch.setattr(
+        collector.subprocess, "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "100 ?\n", ""),
+    )
+    assert collector.Collector._ttys_for([100]) == {}
+    assert c.iterm.lookup("/dev/pts/3") == {}
+
+
+def test_linux_collector_passes_registry_start_time_and_session_name_to_focus(monkeypatch):
+    calls = []
+    monkeypatch.setattr(collector.sys, "platform", "linux")
+    monkeypatch.setattr(
+        collector.linux_desktop, "focus_session",
+        lambda pid, tty, label="", expected_started_at=None, session_name="":
+            calls.append((pid, tty, label, expected_started_at, session_name)) or (True, ""),
+    )
+    instance = collector.Instance(pid=77, name="agent-farm", tty="/dev/pts/7", started_at=1234.5)
+    assert collector.Collector().focus_instance(instance, "orchard") == (True, "")
+    assert calls == [(77, "/dev/pts/7", "orchard", 1234.5, "agent-farm")]
+
+
+def test_linux_tty_output_is_normalized(monkeypatch):
+    monkeypatch.setattr(collector.sys, "platform", "linux")
+    monkeypatch.setattr(collector.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+        a[0], 0, "100 pts/3\n", ""
+    ))
+    assert collector.Collector._ttys_for([100]) == {100: "/dev/pts/3"}

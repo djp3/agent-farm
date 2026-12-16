@@ -1,0 +1,10 @@
+Package: agent-farm
+Version: __VERSION__
+Section: utils
+Priority: optional
+Architecture: amd64
+Depends: python3, python3-gi, gir1.2-gtk-3.0, gir1.2-vte-2.91, libgtk-3-0, libvte-2.91-0, wmctrl, x11-utils
+Maintainer: LedgerLink
+Description: Native desktop monitor for Claude Code sessions
+ Agent Farm monitors Claude Code sessions, subprocesses, teams, and usage
+ in an embedded terminal window.

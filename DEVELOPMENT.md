@@ -4,7 +4,8 @@ The monitor is a Python [Textual](https://textual.textualize.io) program. The Ma
 thin native shell around it: a window with a [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)
 terminal that runs a PyInstaller build of the Python code, plus
 [Sparkle](https://sparkle-project.org) for updates. Everything the monitor does happens in
-Python, so day-to-day development never touches Swift or the bundle.
+Python, so day-to-day development never touches Swift or the bundle. Linux uses a GTK 3 / VTE
+2.91 host with the PyGObject bindings around the same core and ships as a Debian package.
 
 ## Layout
 
@@ -15,16 +16,17 @@ Python, so day-to-day development never touches Swift or the bundle.
 | `usage.py` | incremental transcript scanner behind the usage panel: daily tokens and cost, and when each agent was running over the last day, background commands included |
 | `projects.py` | which project a folder belongs to: its git repo (worktrees merged, clones merged by origin), else the folder its session started in |
 | `expiring.py` | the sessions Claude Code's 30-day cleanup deletes next (by file modification time, as Claude Code judges them), and keep: the app's one write, which sets those times to now |
-| `limits.py` | plan limits (the `/usage` windows) from Anthropic's OAuth usage endpoint, with the Claude Code sign-in from the Keychain; reads both reply shapes (the `limits` rows and the older keys); opt-in, via system `curl` |
+| `limits.py` | plan limits (the `/usage` windows) from Anthropic's OAuth usage endpoint; macOS reads the Claude Code sign-in from Keychain with its credentials-file fallback, Linux reads the credentials file; opt-in, via system `curl` |
 | `ordering.py` | the orderings; an `Ordering` is a tuple of `Tier`s, each with a `match` predicate and a sort `key`; add one and append it to `ORDERINGS` |
 | `settings.py` | persisted settings; a new setting is a dataclass field with a default |
 | `grange.py` | reporting to agent-grange: which sessions go (the patterns from the settings, `reported(name, patterns)`, and `samples(pattern)`, which draws strings a pattern matches from Python's own parse of it), `report()` for the entries, `Reporter` for when a push is due, `History` for when reporting was on and how the grange answered (the band under agents at work), and `put_farm()`, the `PUT /v1/farm` to the grange on this Mac. The contract is agent-grange's `docs/requirements.md`, sections 4.1 and 5.1 |
-| `apppaths.py` | where logs and settings live: next to the code from a checkout, under `~/Library` in the app |
+| `apppaths.py` | where logs and settings live: next to the code from a checkout, under `~/Library` on macOS, or under XDG config/state directories on Linux |
 | `supervisor.py`, `supervisor.sh` | development runner that restarts `main.py` when a `.py` file changes |
 | `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentFarm`, `Info.plist`) |
 | `packaging/` | the PyInstaller spec and the hardened-runtime entitlements for the Python side |
 | `scripts/` | `build_app.sh`, `sign_app.sh`, `release.sh`, `sparkle_tools.sh`, `make_icon.swift` |
 | `.github/workflows/release.yml` | the same release, run on GitHub's macOS runner |
+| `.github/workflows/linux-ci.yml` | Linux tests and Debian package build on Ubuntu 24.04 |
 | `VERSION` | the single source of the version number |
 
 ## Running from source
@@ -48,6 +50,36 @@ captured, because Textual draws on stderr; crashes are logged by `main.py` and e
 
 The tests in `tests/` are plain pytest; the ones that drive the UI use Textual's
 `run_test` with a pinned snapshot (see `tests/test_focus_async.py` for the pattern).
+
+## Linux development
+
+On Ubuntu 24.04 or Linux Mint 22.3, install the host and package dependencies:
+
+    sudo apt install dpkg-dev gir1.2-gtk-3.0 gir1.2-vte-2.91 libgtk-3-0 libvte-2.91-0 \
+        python3-gi wmctrl x11-utils xauth xvfb
+
+Linux settings use `$XDG_CONFIG_HOME/agent-farm` (default `~/.config/agent-farm`), and logs
+and state use `$XDG_STATE_HOME/agent-farm` (default `~/.local/state/agent-farm`).
+
+Create the project environment and run the test suite (GTK host tests use system Python under
+Xvfb):
+
+    python3 -m venv .venv
+    .venv/bin/python -m pip install --require-hashes -r requirements.lock
+    .venv/bin/python -m pip install pytest
+    .venv/bin/python -m pytest -q
+
+Build and inspect the versioned package with:
+
+    scripts/build_deb.sh
+    dpkg-deb -f "dist/agent-farm_$(tr -d '[:space:]' < VERSION)_amd64.deb" \
+        Package Version Architecture Depends
+
+For a desktop smoke test on the target Mint 22.3 Cinnamon/X11 system, install the package with
+`sudo apt install ./dist/agent-farm_<VERSION>_amd64.deb`, launch it from the application menu,
+and verify the monitor, session discovery, and X11 focus result. Confirm settings and logs use
+the XDG directories above. Remove and reinstall the package, then confirm those user files
+remain; package removal must not delete user settings or logs.
 
 ## Building the app
 
@@ -190,6 +222,14 @@ update. Sparkle compares `CFBundleVersion`, which is `VERSION`, so bump it every
     $EDITOR release-notes/0.2.0.md          # what is new, written for people who use the app
     git add VERSION release-notes && git commit -m "Release 0.2.0" && git push
     scripts/release.sh
+
+For a release created locally with `scripts/release.sh`, attach its Linux package after the
+release is published by dispatching the Linux-only job on that tag:
+
+    gh workflow run release.yml --ref "v$(tr -d '[:space:]' < VERSION)" -f linux_only=true
+
+A release started from the GitHub Actions **Release** workflow builds and attaches the `.deb`
+automatically after the Mac release job completes.
 
 The script refuses to run with uncommitted changes, an existing tag or no notes file, and
 before it builds anything it checks Sparkle's tools against their pinned hashes and the

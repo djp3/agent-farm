@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Agent Farm
+Comment=Monitor Claude Code sessions
+Exec=/usr/bin/python3 /usr/lib/agent-farm/linux/agent_farm.py
+Icon=agent-farm
+Terminal=false
+Categories=Utility;Development;
+StartupNotify=true

@@ -27,6 +27,7 @@ import os
 import pwd
 import re
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -210,10 +211,13 @@ def _from_keychain() -> tuple[str | None, str]:
 
 
 def load_token() -> tuple[_Token | None, str]:
-    """Claude Code's sign-in, looked for in its order: the Keychain, then the credentials file.
+    """Use the Claude credentials file on Linux; on macOS, prefer Keychain then its fallback.
     Returns (token, reason) with exactly one of them set. Nothing about the token is logged."""
-    blob, why = _from_keychain()
-    source = "Keychain"
+    if sys.platform == "linux":
+        blob, why, source = None, "Claude Code credentials file not found", "credentials file"
+    else:
+        blob, why = _from_keychain()
+        source = "Keychain"
     if blob is None:
         if not CREDENTIALS_FILE.exists():
             return None, why
