@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import time
 import unicodedata
 from pathlib import Path
@@ -33,6 +34,22 @@ XPROP = "/usr/bin/xprop"             # x11-utils
 GIT_CANDIDATES = ("/usr/bin/git", "/usr/local/bin/git")
 CHATGPT_APP = "/usr/lib/chatgpt/ChatGPT"       # the chatgpt package; Codex Desktop is part of it
 CODEX_CANDIDATES = ("/usr/lib/chatgpt/resources/codex", "/usr/local/bin/codex", "/usr/bin/codex")
+
+
+def _use_system_libraries() -> None:
+    """PyInstaller's Linux bootloader puts the packaged app's own libraries on LD_LIBRARY_PATH,
+    and every program started from here would load those: the system's curl with the OpenSSL of
+    the day the package was built. Give them back the path from before. This process is not
+    affected, since the loader read the variable when it started."""
+    if getattr(sys, "frozen", False) and "LD_LIBRARY_PATH" in os.environ:
+        before = os.environ.pop("LD_LIBRARY_PATH_ORIG", None)
+        if before is None:
+            del os.environ["LD_LIBRARY_PATH"]
+        else:
+            os.environ["LD_LIBRARY_PATH"] = before
+
+
+_use_system_libraries()              # while loading: before anything here or elsewhere starts a program
 
 
 def _xdg_dir(variable: str, default: str, app: str) -> Path:

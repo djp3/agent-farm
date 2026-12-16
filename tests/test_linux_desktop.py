@@ -484,3 +484,17 @@ def test_a_window_title_that_is_not_text_does_not_stop_the_window_list(monkeypat
     monkeypatch.setattr(linux_desktop.subprocess, "run",
                         lambda command, **kw: real([sys.executable, "-c", code], **kw))
     assert linux_desktop._window_list() == [("0x01", 100, "caf\ufffd"), ("0x02", 200, "orchard")]
+
+
+@pytest.mark.parametrize("frozen, env, expected", [
+    (True, {"LD_LIBRARY_PATH": "/app/_internal"}, None),
+    (True, {"LD_LIBRARY_PATH": "/app/_internal", "LD_LIBRARY_PATH_ORIG": "/opt/mine"}, "/opt/mine"),
+    (True, {}, None),
+    (False, {"LD_LIBRARY_PATH": "/opt/mine"}, "/opt/mine"),          # from a checkout it is the user's own
+])
+def test_programs_the_packaged_app_starts_use_the_systems_libraries(frozen, env, expected):
+    code = (f"import os, sys; sys.frozen = {frozen}; import linux_desktop\n"
+            "print(os.environ.get('LD_LIBRARY_PATH'), 'LD_LIBRARY_PATH_ORIG' in os.environ)")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          cwd=Path(linux_desktop.__file__).parent, env={"PATH": "/usr/bin:/bin", **env})
+    assert done.stdout.strip() == f"{expected} False", done.stderr
