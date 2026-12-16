@@ -474,3 +474,13 @@ def test_linux_collector_passes_registry_start_time_and_session_name_to_focus(mo
     assert calls == [(77, "/dev/pts/7", "orchard", 1234.5, "agent-farm")]
     app = collector.Instance(pid=78, entrypoint="claude-desktop")
     assert collector.Collector().focus_instance(app, "app") == (False, "Claude Desktop focus is unavailable on Linux")
+
+
+def test_a_window_title_that_is_not_text_does_not_stop_the_window_list(monkeypatch):
+    """Titles come from every program on the desktop; one can be cut in the middle of a character."""
+    real = subprocess.run
+    raw = b"0x01  0  100  host  caf\xc3\n0x02  0  200  host  orchard\n"
+    code = f"import sys; sys.stdout.buffer.write({raw!r})"
+    monkeypatch.setattr(linux_desktop.subprocess, "run",
+                        lambda command, **kw: real([sys.executable, "-c", code], **kw))
+    assert linux_desktop._window_list() == [("0x01", 100, "caf\ufffd"), ("0x02", 200, "orchard")]

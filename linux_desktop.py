@@ -111,6 +111,7 @@ def _window_list() -> list[tuple[str, int, str]]:
     try:
         result = subprocess.run(
             [WMCTRL, "-lp"], capture_output=True, text=True, timeout=3, check=False,
+            errors="replace",               # a title can be cut in the middle of a character
         )
     except (OSError, subprocess.SubprocessError) as exc:
         log.info("listing X11 windows failed: %s", exc)

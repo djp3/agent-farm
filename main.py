@@ -2685,7 +2685,11 @@ class AgentFarm(App):
     @work(thread=True, group="focus")
     def _focus_in_background(self, inst: Instance, label: str) -> None:
         """Bringing a session forward can wait seconds on its host; never on the thread that draws."""
-        ok, why = self.collector.focus_instance(inst, label)
+        try:
+            ok, why = self.collector.focus_instance(inst, label)
+        except Exception as e:              # an exception that leaves a worker ends the app
+            log.exception("focus %s raised", label)
+            ok, why = False, repr(e)
         if ok:
             log.info("focus succeeded for %s", label)
             msg = ("brought Codex Desktop forward" if inst.is_codex else
