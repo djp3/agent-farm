@@ -60,7 +60,7 @@ user `hooks.json`; `--print-codex-hooks` generates the installation-specific con
 event, receipt time, and `SessionStart` source; app-server requests only `thread/read` metadata
 for observed IDs. The installed command names the events file, so from a checkout the hook, which
 Codex waits for on every event, loads nothing of agent-farm's; in the packaged app it is the core
-itself with `--codex-hook`, which loads `main.py` first. The events file is in the packaged app's settings folder
+itself with `--codex-hook`, which `main.py` handles before its other imports. The events file is in the packaged app's settings folder
 even from a checkout, since Codex has one set of hooks per user; `AGENT_FARM_CODEX_EVENTS_FILE`
 overrides it.
 

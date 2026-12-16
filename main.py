@@ -12,13 +12,20 @@ Instances are ordered by the Ordering chosen in Settings (see ordering.py); `--o
 """
 from __future__ import annotations
 
+import sys
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--codex-hook"]:
+    # The packaged app's Codex hook: `agent-farm-core --codex-hook EVENTS_FILE`. Codex runs it on
+    # every event and waits for it, so it is done before any of the imports below.
+    from codex_status_hook import main as codex_hook
+    sys.exit(codex_hook(*sys.argv[2:3]))
+
 import asyncio
 import logging
 import os
 import re
 import shlex
 import signal
-import sys
 import time
 from collections import Counter
 from dataclasses import dataclass
@@ -2710,7 +2717,6 @@ if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser(description=f"Monitor agent sessions on {desktop.current().this_machine}.")
     env = os.environ
-    ap.add_argument("--codex-hook", nargs="?", const="", metavar="EVENTS_FILE", help=argparse.SUPPRESS)
     hook_action = ap.add_mutually_exclusive_group()
     hook_action.add_argument("--install-codex-hooks", action="store_true",
                              help="add metadata-only Codex hooks to the user hooks.json (Codex will ask you to review them)")
@@ -2725,9 +2731,6 @@ if __name__ == "__main__":
                     default=(env.get("AGENT_FARM_USAGE") or env.get("CLAUDE_MONITOR_USAGE") or "") not in ("", "0", "false"),
                     help="start with the usage panel shown (default: the saved setting)")
     args = ap.parse_args()
-    if args.codex_hook is not None:
-        from codex_status_hook import main as codex_hook_main
-        sys.exit(codex_hook_main(args.codex_hook))
     if args.install_codex_hooks or args.remove_codex_hooks or args.print_codex_hooks:
         from codex_status_hook import hook_config, install_config, remove_config
         hook = (["--codex-hook"] if getattr(sys, "frozen", False)

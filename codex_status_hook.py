@@ -5,7 +5,7 @@
 
 Codex runs this on every event and waits for it, so it imports nothing of agent-farm's: the
 installed command names the file to write. (The packaged app has no Python to run a script
-with: there the command is the app's own core with --codex-hook, which loads main.py first.)
+with: there the command is the app's own core with --codex-hook, which main.py sees to first.)
 A command installed without a file still works, and asks apppaths for it.
 """
 from __future__ import annotations

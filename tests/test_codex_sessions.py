@@ -538,3 +538,14 @@ def test_a_hooks_file_that_is_a_link_stays_one(tmp_path):
     assert link.is_symlink() and "Stop" in json.loads(real.read_text())["hooks"]
     codex_status_hook.remove_config(link)
     assert link.is_symlink() and json.loads(real.read_text()) == {"description": "mine"}
+
+
+def test_the_packaged_apps_hook_runs_before_the_app_is_loaded(tmp_path):
+    target = tmp_path / "events.jsonl"
+    code = ("import runpy, sys; sys.argv = ['main.py', '--codex-hook', sys.argv[1]]\n"
+            "try: runpy.run_path('main.py', run_name='__main__')\n"
+            "except SystemExit as done: assert done.code == 0\n"
+            "print(sorted({'textual', 'rich', 'collector', 'desktop', 'asyncio'} & set(sys.modules)))")
+    done = subprocess.run([sys.executable, "-c", code, str(target)], input=EVENT, capture_output=True, text=True, cwd=ROOT)
+    assert (done.returncode, done.stdout.strip()) == (0, "[]"), done.stderr
+    assert json.loads(target.read_text())["event"] == "Stop"
