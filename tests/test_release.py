@@ -27,7 +27,19 @@ GIT = NOTES_A_CALL.format(name="git") + """case "$1 $2" in
 esac
 exit 0
 """
-GH = NOTES_A_CALL.format(name="gh") + '[ "$1 $2" = "release view" ] && exit 1      # no such release yet\nexit 0\n'
+# gh: before publishing there is no such release; once asked for its files (--json), the release
+# lists $ASSETS. The Linux package job's run is 4242, which gh names when it starts it unless
+# $GH_NO_URL; then it is found in the run list, where $OLD_RUN was already. $RUN_FAILS fails it.
+GH = NOTES_A_CALL.format(name="gh") + f"""case "$1 $2" in
+    "release view")
+        case "$*" in *--json*) printf '%s\\n' ${{ASSETS-agent-farm-{VERSION}.zip appcast.xml agent-farm_{VERSION}_amd64.deb}}; exit 0 ;; esac
+        exit 1 ;;
+    "workflow run") [ -n "${{GH_NO_URL:-}}" ] || echo "https://github.com/djp3/agent-farm/actions/runs/4242"; exit 0 ;;
+    "run list") echo "${{OLD_RUN:-}}"; [ "$(grep -c '^gh run list' "$CALLS")" -lt 2 ] || echo 4243; exit 0 ;;
+    "run watch") exit ${{RUN_FAILS:-0}} ;;
+esac
+exit 0
+"""
 SECURITY = '#!/bin/sh\necho \'  1) ABCDEF0123456789ABCDEF0123456789ABCDEF01 "Developer ID Application: Made Up (TEAM123456)"\'\n'
 # scripts/build_app.sh: it notes how it was called. The app it leaves has the source's Info.plist,
 # and loses its feed unless it was asked for the copy that updates itself (WITH_UPDATES=1), as
@@ -56,7 +68,7 @@ class Release:
         self.where = tmp_path
         self.root = root = tmp_path / "checkout"
         (root / "scripts").mkdir(parents=True)
-        for real in ("release.sh", "check_appcast.py", "check_sparkle_key.sh", "sparkle_public_key.sh"):
+        for real in ("release.sh", "attach_deb.sh", "check_appcast.py", "check_sparkle_key.sh", "sparkle_public_key.sh"):
             shutil.copy(ROOT / "scripts" / real, root / "scripts" / real)
         (root / "macos").mkdir()
         shutil.copy(ROOT / "macos" / "Info.plist", root / "macos" / "Info.plist")
@@ -106,6 +118,8 @@ class Release:
 
 @pytest.fixture
 def release(tmp_path):
+    if sys.platform != "darwin":
+        pytest.skip("macOS release integration tests require macOS")
     return Release(tmp_path)
 
 
@@ -122,6 +136,43 @@ def test_a_release_tags_and_publishes_the_zip_and_the_appcast_together(release):
                                            "xcrun stapler staple", "generate_appcast", "sign_update --verify",
                                            "git push origin HEAD", f"git tag -a v{VERSION}", "gh release create")]
     assert order == sorted(order), release.calls
+
+
+DEB_URL = f"https://github.com/djp3/agent-farm/releases/download/v{VERSION}/agent-farm_{VERSION}_amd64.deb"
+DISPATCH = f"gh workflow run release.yml --repo djp3/agent-farm --ref v{VERSION} -f linux_only=true"
+
+
+def test_a_release_ends_with_the_linux_package_built_from_its_tag_and_attached(release):
+    done = release.run()
+    assert done.returncode == 0, done.stderr
+    assert release.at("gh release create") < release.at(DISPATCH) < release.at("gh run watch 4242")
+    assert f"attached: {DEB_URL}" in done.stdout
+
+
+def test_in_github_actions_the_release_workflows_own_linux_job_attaches_it(release):
+    done = release.run(GITHUB_ACTIONS="true")
+    assert done.returncode == 0, done.stderr
+    assert release.called("gh release create") and not release.called("gh workflow run")
+
+
+def test_a_failed_linux_job_leaves_the_mac_release_out_and_says_how_to_try_again(release):
+    done = release.run(RUN_FAILS="1")
+    assert done.returncode != 0
+    assert release.called("gh release create") and not release.called("git push --delete")
+    assert "the Linux package job failed: https://github.com/djp3/agent-farm/actions/runs/4242" in done.stderr
+    assert f"try again with: scripts/attach_deb.sh v{VERSION}" in done.stderr
+
+
+def test_a_linux_job_that_attaches_nothing_is_not_taken_for_success(release):
+    done = release.run(ASSETS=f"agent-farm-{VERSION}.zip appcast.xml")
+    assert done.returncode != 0
+    assert f"does not carry agent-farm_{VERSION}_amd64.deb" in done.stderr
+
+
+def test_when_gh_does_not_name_the_run_it_is_the_new_one_in_the_list(release):
+    done = release.run(GH_NO_URL="1", OLD_RUN="1111")
+    assert done.returncode == 0, done.stderr
+    assert release.called("gh run watch 4243") and not release.called("gh run watch 1111")
 
 
 def test_the_release_build_is_the_one_copy_that_updates_itself(release):
@@ -275,3 +326,83 @@ def test_when_the_tools_cannot_be_had_nothing_is_built(release):
     done = release.run(TOOLS_REFUSED_AT="1")
     assert done.returncode != 0 and "refusing to use it" in done.stderr
     assert not release.called("build_app") and release.nothing_left_this_mac()
+
+
+def test_linux_ci_and_release_workflows_build_the_versioned_deb():
+    ci = (ROOT / ".github" / "workflows" / "linux-ci.yml").read_text()
+    release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    assert "runs-on: ubuntu-24.04" in ci
+    assert "pull_request:" in ci and "push:" in ci
+    assert "gir1.2-vte-2.91" in ci and "xvfb" in ci
+    assert "scripts/build_deb.sh" in ci
+    assert "runs-on: ubuntu-24.04" in release
+    assert "needs: release" in release
+    assert "scripts/build_deb.sh" in release
+    assert 'gh release upload "$TAG"' in release
+    assert "agent-farm_$(tr -d '[:space:]' < VERSION)_amd64.deb" in release
+
+
+def test_the_debian_package_brings_curl_and_recommends_git():
+    """Plan limits run the system curl, which Ubuntu's desktop install leaves out; the collector
+    shows each session's branch with git, but works without it."""
+    fields = dict(
+        line.split(": ", 1) for line in
+        (ROOT / "packaging" / "debian" / "control").read_text().splitlines()
+        if ": " in line and not line.startswith(" ")
+    )
+    depends = [d.strip() for d in fields["Depends"].split(",")]
+    assert "curl" in depends and "git" not in depends
+    assert [r.strip() for r in fields["Recommends"].split(",")] == ["git"]
+    import linux_desktop
+    assert linux_desktop.LinuxDesktop.curl == "/usr/bin/curl"
+
+
+def test_the_linux_window_its_desktop_entry_and_its_app_id_share_one_name():
+    """A dock ties a running window to its menu entry by the entry's file name (GNOME, Wayland:
+    the app id) or its StartupWMClass (X11: the window's WM_CLASS, made from the program name,
+    which must be set before Gtk loads)."""
+    import ast
+    host = ROOT / "linux" / "agent_farm.py"
+    tree = ast.parse(host.read_text())
+    app_id = next(node.value.value for node in tree.body if isinstance(node, ast.Assign)
+                  and [t.id for t in node.targets if isinstance(t, ast.Name)] == ["APP_ID"])
+    entries = list((ROOT / "linux").glob("*.desktop"))
+    assert [e.name for e in entries] == [f"{app_id}.desktop"]
+    fields = dict(line.split("=", 1) for line in entries[0].read_text().splitlines() if "=" in line)
+    assert fields["StartupWMClass"] == app_id
+    assert f'"$ROOT/usr/share/applications/{app_id}.desktop"' in (ROOT / "scripts" / "build_deb.sh").read_text()
+
+    def line_of(match):
+        return min(node.lineno for node in ast.walk(tree) if match(node))
+    prgname = line_of(lambda n: isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                      and n.func.attr == "set_prgname" and [ast.unparse(a) for a in n.args] == ["APP_ID"])
+    gtk = line_of(lambda n: isinstance(n, ast.ImportFrom) and n.module == "gi.repository"
+                  and "Gtk" in [a.name for a in n.names])
+    assert prgname < gtk
+    assert "Gtk.Application(application_id=APP_ID" in host.read_text()
+
+
+def test_macos_ci_is_linux_cis_twin():
+    """Every pull request runs the tests and builds the app on both platforms. The Mac's build
+    is signed ad hoc and sees no secrets, as a pull request from a fork may not."""
+    workflows = ROOT / ".github" / "workflows"
+    mac, linux = (workflows / "macos-ci.yml").read_text(), (workflows / "linux-ci.yml").read_text()
+    for ci in (mac, linux):
+        assert "pull_request:" in ci and "push:\n    branches: [main]" in ci
+        assert "permissions:\n  contents: read" in ci
+        assert "--require-hashes -r requirements.lock" in ci and ".venv/bin/python -m pytest -q" in ci
+        assert "--require-hashes -r requirements-test.lock" in ci
+    assert "runs-on: macos-latest" in mac and "scripts/build_app.sh" in mac
+    assert 'CODESIGN_IDENTITY: "-"' in mac and "secrets." not in mac
+    assert "codesign --verify --deep --strict dist/agent-farm.app" in mac
+
+
+def test_local_release_can_dispatch_the_linux_attachment_job():
+    release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    docs = (ROOT / "DEVELOPMENT.md").read_text()
+    assert "linux_only:" in release
+    assert "if: ${{ !inputs.linux_only }}" in release
+    assert "needs.release.result == 'success' || inputs.linux_only" in release
+    assert "scripts/attach_deb.sh" in docs
+    attach = (ROOT / "scripts" / "attach_deb.sh").read_text()
+    assert 'gh workflow run release.yml --repo "$REPO" --ref "$TAG" -f linux_only=true' in attach

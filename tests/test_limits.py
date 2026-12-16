@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 import limits
+import mac_desktop
 import main
 from limits import LimitsReport, PlanLimits, fetch_usage, parse_report
 
@@ -66,7 +67,7 @@ def no_real_keychain(monkeypatch):
     real = subprocess.run
 
     def run(cmd, *args, **kwargs):
-        if cmd and cmd[0] == limits.SECURITY:
+        if cmd and cmd[0] == mac_desktop.SECURITY:
             return subprocess.CompletedProcess(cmd, 44, stdout="", stderr="")
         return real(cmd, *args, **kwargs)
     monkeypatch.setattr(limits.subprocess, "run", run)
@@ -246,7 +247,7 @@ def test_token_goes_to_curl_on_stdin_never_in_argv(monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(REPLY) + "\n200", stderr="")
     monkeypatch.setattr(limits.subprocess, "run", fake_run)
     assert fetch_usage(TOKEN) == (REPLY, "")
-    assert seen["cmd"][0] == limits.CURL and f'url = "{limits.USAGE_URL}"' in seen["input"]
+    assert seen["cmd"][0] == "/usr/bin/curl" and f'url = "{limits.USAGE_URL}"' in seen["input"]
     assert all(TOKEN not in a for a in seen["cmd"])
     assert f"Bearer {TOKEN}" in seen["input"] and limits.OAUTH_BETA in seen["input"]
 
@@ -442,49 +443,50 @@ def test_the_credentials_file_lives_where_claude_code_keeps_it(tmp_path):
 
 
 def test_a_custom_config_dir_has_a_keychain_item_of_its_own(monkeypatch):
-    assert limits._keychain_service() == "Claude Code-credentials"
+    assert mac_desktop.keychain_service() == "Claude Code-credentials"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "")                                     # empty counts as unset
-    assert limits._keychain_service() == "Claude Code-credentials"
+    assert mac_desktop.keychain_service() == "Claude Code-credentials"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/Users/someone/.claude-work")
-    assert limits._keychain_service() == "Claude Code-credentials-18cc900a"         # sha256 of the path, 8 hex
+    assert mac_desktop.keychain_service() == "Claude Code-credentials-18cc900a"         # sha256 of the path, 8 hex
     # the path is hashed exactly as set: no slash removal, no ~ expansion
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/Users/someone/.claude-work/")
-    assert limits._keychain_service() == "Claude Code-credentials-fb460960"
+    assert mac_desktop.keychain_service() == "Claude Code-credentials-fb460960"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "~/.claude-work")
-    assert limits._keychain_service() == _item("~/.claude-work")
+    assert mac_desktop.keychain_service() == _item("~/.claude-work")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/Users/someone/.claude")               # the default dir, named
-    assert limits._keychain_service() == _item("/Users/someone/.claude")
+    assert mac_desktop.keychain_service() == _item("/Users/someone/.claude")
     # an accent pasted from Finder can arrive decomposed; Claude Code hashes the composed form
     composed, decomposed = "/Users/someone/Caf\u00e9", "/Users/someone/Cafe\u0301"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", decomposed)
-    assert limits._keychain_service() == _item(composed) != _item(decomposed)
+    assert mac_desktop.keychain_service() == _item(composed) != _item(decomposed)
 
 
 def test_the_secure_storage_dir_decides_the_keychain_item_when_set(monkeypatch):
     monkeypatch.setenv("CLAUDE_SECURESTORAGE_CONFIG_DIR", "/Users/someone/.claude-keys")
-    assert limits._keychain_service() == _item("/Users/someone/.claude-keys")
+    assert mac_desktop.keychain_service() == _item("/Users/someone/.claude-keys")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/Users/someone/.claude-work")
-    assert limits._keychain_service() == _item("/Users/someone/.claude-keys")
+    assert mac_desktop.keychain_service() == _item("/Users/someone/.claude-keys")
     monkeypatch.setenv("CLAUDE_SECURESTORAGE_CONFIG_DIR", "")                       # set but empty: the plain item
-    assert limits._keychain_service() == "Claude Code-credentials"
+    assert mac_desktop.keychain_service() == "Claude Code-credentials"
 
 
 def test_the_keychain_item_is_asked_for_under_the_account_claude_code_files_it_under(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
     for user, account in (("someone", "someone"), ("some.one_2-x", "some.one_2-x"),
                           ("some one", "claude-code-user"), ("jos\u00e9", "claude-code-user"),
                           ("someone\n", "claude-code-user")):
         monkeypatch.setenv("USER", user)
-        assert limits._keychain_account() == account, user
-    monkeypatch.setattr(limits.pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name="someone"))
+        assert mac_desktop.keychain_account() == account, user
+    monkeypatch.setattr(mac_desktop.pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name="someone"))
     monkeypatch.setenv("USER", "")                                                  # empty or unset: the login name
-    assert limits._keychain_account() == "someone"
+    assert mac_desktop.keychain_account() == "someone"
     monkeypatch.delenv("USER")
-    assert limits._keychain_account() == "someone"
+    assert mac_desktop.keychain_account() == "someone"
 
     def no_entry(uid):
         raise KeyError(uid)
-    monkeypatch.setattr(limits.pwd, "getpwuid", no_entry)
-    assert limits._keychain_account() == "claude-code-user"
+    monkeypatch.setattr(mac_desktop.pwd, "getpwuid", no_entry)
+    assert mac_desktop.keychain_account() == "claude-code-user"
     monkeypatch.setattr(limits, "CREDENTIALS_FILE", tmp_path / "absent.json")
     monkeypatch.setenv("USER", "someone")
     asked = []
@@ -496,6 +498,7 @@ def test_the_keychain_item_is_asked_for_under_the_account_claude_code_files_it_u
 
 
 def test_with_a_custom_config_dir_the_sign_in_never_comes_from_the_default_item(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(limits, "CREDENTIALS_FILE", tmp_path / "absent.json")
     monkeypatch.setattr(limits, "GLOBAL_CONFIG", tmp_path / "absent.json")
     asked = []
@@ -519,6 +522,7 @@ def test_with_a_custom_config_dir_the_sign_in_never_comes_from_the_default_item(
 
 
 def test_the_keychain_comes_first_and_the_file_is_the_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
     f = tmp_path / ".credentials.json"
     f.write_text(CREDS.replace(TOKEN, "sk-ant-oat01-FILE-TOKEN-VALUE"))
     monkeypatch.setattr(limits, "CREDENTIALS_FILE", f)
@@ -532,6 +536,21 @@ def test_the_keychain_comes_first_and_the_file_is_the_fallback(tmp_path, monkeyp
     assert limits.load_token() == (None, "Keychain access declined")             # the last stub: 51
     monkeypatch.setattr(limits.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 44, "", ""))
     assert limits.load_token() == (None, "no Claude Code sign-in in the Keychain")
+
+
+def test_linux_uses_claude_credentials_file_without_trying_keychain(tmp_path, monkeypatch):
+    credentials = tmp_path / ".credentials.json"
+    credentials.write_text(CREDS)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(limits, "CREDENTIALS_FILE", credentials)
+    monkeypatch.setattr(limits, "GLOBAL_CONFIG", tmp_path / "absent.json")
+    monkeypatch.setattr(
+        limits.subprocess, "run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("Linux must not access Keychain")),
+    )
+    token, reason = limits.load_token()
+    assert token.value == TOKEN
+    assert reason == ""
 
 
 def test_refresh_keeps_last_windows_and_reports_the_reason(monkeypatch, caplog):

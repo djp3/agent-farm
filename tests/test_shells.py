@@ -138,11 +138,11 @@ def test_the_colors_say_state_and_white_names_say_yours_to_talk_to():
     shell = Instance(pid=2, alive=True, status="shell")
     busy = Instance(pid=3, alive=True, status="busy")
     waiting = Instance(pid=4, alive=True, status="waiting")
-    line = main.fleet_line([idle, shell, busy, waiting], False, 0, True)
+    line = main.fleet_line([idle, shell, busy, waiting], False, 0)
     assert line.plain.startswith("■■■■")
     assert [str(sp.style) for sp in line.spans[:3]] == [main.YELLOW, main.GREEN, main.BLUE]   # 1 + 1 + 2
     assert line.spans[2].end - line.spans[2].start == 2           # a session waiting on a shell is idle
-    tip = main.fleet_tooltip([idle, shell, busy, waiting], get_ordering("attention"), 0, True)
+    tip = main.fleet_tooltip([idle, shell, busy, waiting], get_ordering("attention"), 0)
     assert "2 idle (1 waiting on a shell)" in tip
     # a session waiting for you is yellow throughout, an idle one has a white name;
     # anything at work is green, at rest blue
@@ -173,6 +173,32 @@ def test_the_attention_ordering_puts_a_shell_between_busy_and_idle():
             Instance(pid=3, alive=True, status="busy", status_since=10)]
     assert [i.pid for i in get_ordering("attention").sort(rows)] == [3, 2, 1]
 
+
+def test_the_fleet_line_says_what_the_host_says_when_the_o_key_cannot_open_sessions(monkeypatch):
+    """Each platform's host words its own note: no iTerm2 on Linux, no X11 on the Mac."""
+    import linux_desktop
+    import mac_desktop
+    from desktop import FocusSupport
+    order = get_ordering(main.DEFAULT_ORDERING)
+    monkeypatch.setattr(linux_desktop, "focus_available",
+                        lambda: (False, "X11 terminal focus is unavailable on Wayland"))
+    linux = linux_desktop.X11Host().focus_support()
+    line, tip = main.fleet_line([], False, 0, linux.note), main.fleet_tooltip([], order, 0, linux.words)
+    assert "iTerm2" not in line.plain and "it2 missing" not in line.plain
+    assert "terminal focus unavailable" in line.plain
+    assert "terminal focus unavailable: X11 terminal focus is unavailable on Wayland" in tip
+    monkeypatch.setattr(linux_desktop, "focus_available", lambda: (True, ""))
+    assert linux_desktop.X11Host().focus_support() == FocusSupport(True, words="terminal focus available on X11")
+
+    host = mac_desktop.ITermHost()
+    host.map.available = False
+    mac = host.focus_support()
+    line, tip = main.fleet_line([], False, 0, mac.note), main.fleet_tooltip([], order, 0, mac.words)
+    assert "it2 missing — open (o) unavailable" in line.plain and "X11" not in line.plain
+    assert "iTerm2's it2 CLI was not found, so the o key cannot open tabs" in tip
+    host.map.available = True
+    assert host.focus_support() == FocusSupport(True)
+    assert "unavailable" not in main.fleet_line([], False, 0, "").plain
 
 
 def test_shells_get_rows_under_the_agent_that_started_them():

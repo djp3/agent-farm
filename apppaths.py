@@ -2,15 +2,18 @@
 Where agent-farm keeps its own files.
 
 Run from a checkout (the supervisor / `python main.py` flow) everything stays next to
-the code: logs/ and settings.json. Run as the bundled Mac app
-(PyInstaller sets sys.frozen) the bundle is signed and read-only, so logs go to
-~/Library/Logs/agent-farm and settings to ~/Library/Application Support/agent-farm.
+the code: logs/ and settings.json. Run as the packaged app (PyInstaller sets sys.frozen) the
+code is read-only, so the platform says where they go (desktop.py): on the Mac
+~/Library/Logs/agent-farm and ~/Library/Application Support/agent-farm, on Linux the XDG
+state and config folders.
 """
 from __future__ import annotations
 
 import os
 import sys
 from pathlib import Path
+
+import desktop
 
 APP_NAME = "agent-farm"
 FROZEN = bool(getattr(sys, "frozen", False))
@@ -19,13 +22,13 @@ CODE_DIR = Path(__file__).resolve().parent
 
 def log_dir() -> Path:
     if FROZEN:
-        return Path.home() / "Library" / "Logs" / APP_NAME
+        return desktop.current().app_log_dir(APP_NAME)
     return CODE_DIR / "logs"
 
 
 def data_dir() -> Path:
     if FROZEN:
-        return Path.home() / "Library" / "Application Support" / APP_NAME
+        return desktop.current().app_data_dir(APP_NAME)
     return CODE_DIR
 
 

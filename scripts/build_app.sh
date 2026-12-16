@@ -84,9 +84,11 @@ SPARKLE_FW=$(find macos/.build/artifacts -type d -name Sparkle.framework -path "
 
 step "icon"
 # Redrawn when missing or older than its script or artwork, so an icon change reaches the next build.
+# The artwork is in resources/, which the Linux package uses too; the icon drawn from it is the Mac's.
 ICNS=macos/Resources/AppIcon.icns
-if [ ! -f "$ICNS" ] || [ scripts/make_icon.swift -nt "$ICNS" ] || [ macos/Resources/rooster.png -nt "$ICNS" ]; then
-    swift scripts/make_icon.swift macos/Resources/rooster.png "$ICNS"
+if [ ! -f "$ICNS" ] || [ scripts/make_icon.swift -nt "$ICNS" ] || [ resources/rooster.png -nt "$ICNS" ]; then
+    mkdir -p "$(dirname "$ICNS")"
+    swift scripts/make_icon.swift resources/rooster.png "$ICNS"
 fi
 
 step "assemble $APP ($VERSION)"
@@ -110,9 +112,9 @@ done <<< "$FOUND"
 [ "$(rpaths)" = "$NEEDED" ] || { echo "the app's executable must look for its frameworks in $NEEDED alone; it looks in:" >&2; rpaths | sed 's/^/    /' >&2; exit 1; }
 cp -R "$SPARKLE_FW" "$APP/Contents/Frameworks/"
 cp -R dist/python/agent-farm-core "$APP/Contents/Resources/agent-farm-core"
-cp macos/Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp "$ICNS" "$APP/Contents/Resources/AppIcon.icns"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
-cp macos/Resources/NOTICE-noto-emoji.txt "$APP/Contents/Resources/NOTICE-noto-emoji.txt"
+cp resources/NOTICE-noto-emoji.txt "$APP/Contents/Resources/NOTICE-noto-emoji.txt"
 # Other people's programs inside the app come under licenses of their own. Those of the two
 # the Swift host links ask that their text go with every copy: Sparkle's (its framework is
 # carried whole) and SwiftTerm's (compiled into the executable). They are taken from the very

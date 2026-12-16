@@ -6,8 +6,8 @@ Everything here is read-only. Claude Code already writes:
   ~/.claude/projects/<slug>/<sessionId>.jsonl        transcript
   ~/.claude/projects/<slug>/<sessionId>/subagents/   one .jsonl + .meta.json per subagent
   ~/.claude/teams/session-<id8>/config.json          team membership (lead + teammates)
-iTerm2's Python API says which tab owns each tty, over one connection kept open (ITerm2Map),
-and the process table shows the shells Claude Code is running commands in, as children of the
+The computer's session host (desktop.py) says which tab or window holds each session, and the
+process table shows the shells Claude Code is running commands in, as children of the
 session's process.
 
 Claude collection reads its existing registries and transcripts. Codex collection reads
@@ -17,7 +17,6 @@ items or transcript data. Neither integration sends input to an agent.
 """
 from __future__ import annotations
 
-import asyncio
 import glob
 import json
 import logging
@@ -34,30 +33,20 @@ from pathlib import Path
 from apppaths import log_dir
 from typing import Optional
 
+import desktop
+from helpers import Debounce as _Debounce
+from helpers import fmt_age
+
 try:
     import psutil
 except ImportError:  # pragma: no cover
     psutil = None
 
-try:
-    import iterm2
-    from iterm2 import auth as iterm2_auth
-    from iterm2 import notifications as iterm2_notifications
-    from iterm2.app import invalidate_app as iterm2_forget_app
-    from iterm2.notifications import (async_subscribe_to_layout_change_notification,
-                                      async_subscribe_to_new_session_notification,
-                                      async_subscribe_to_terminate_session_notification)
-except ImportError:  # pragma: no cover
-    iterm2 = None
-
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
 SESSIONS_DIR = CLAUDE_DIR / "sessions"
 PROJECTS_DIR = CLAUDE_DIR / "projects"
 TEAMS_DIR = CLAUDE_DIR / "teams"
-IT2 = "/Applications/iTerm.app/Contents/Resources/utilities/it2"
-ITERM_BUNDLE_ID = "com.googlecode.iterm2"
-CLAUDE_APP_BUNDLE_ID = "com.anthropic.claudefordesktop"
-LOG_DIR = log_dir()  # logs/ next to the code, or ~/Library/Logs/agent-farm in the app
+LOG_DIR = log_dir()  # logs/ next to the code, or where the platform keeps the packaged app's
 
 log = logging.getLogger("agent_farm.collector")
 
@@ -94,20 +83,6 @@ def setup_logging(filename: str = "agent-farm.log", level: int = logging.INFO) -
     return path
 
 
-class _Debounce:
-    """Remember when a key was last logged so per-tick failures don't flood the log."""
-    def __init__(self, every_s: float = 60.0):
-        self.every_s = every_s
-        self._seen: dict = {}
-
-    def ok(self, key) -> bool:
-        now = time.time()
-        if now - self._seen.get(key, 0) >= self.every_s:
-            self._seen[key] = now
-            return True
-        return False
-
-
 _debounce = _Debounce()
 
 # ---- git repo lookup, cached per folder ------------------------------------ #
@@ -119,39 +94,15 @@ _git_cache: dict[str, tuple[float, dict, float]] = {}
 _git_debounce = _Debounce(every_s=900)
 
 
-# Helper programs by absolute path, so nothing is resolved through a PATH entry that a
-# user-level process could write to. git is the exception by design: Homebrew's build is
-# preferred (located by asking brew for its prefix), then Apple's, which exists on every
-# Mac but is only a stub that pops up the developer-tools installer unless the command
-# line tools are present, so it is used only when xcode-select confirms they are.
+# ps by absolute path, so nothing is resolved through a PATH entry that a user-level process
+# could write to. Which git runs is the platform's to say (desktop.py).
 PS = "/bin/ps"
-OPEN = "/usr/bin/open"
-XCODE_SELECT = "/usr/bin/xcode-select"
-APPLE_GIT = "/usr/bin/git"
-BREW_CANDIDATES = ("/opt/homebrew/bin/brew", "/usr/local/bin/brew")   # Apple silicon, Intel
-GIT_INSTALL_HINT = "run  xcode-select --install  for Apple's git, or  brew install git  for Homebrew's"
 _git_path: Optional[str] = None          # resolved once; "" means no usable git
 
 
-def _run_quiet(cmd: list[str], timeout: float = 5) -> str:
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except Exception:
-        return ""
-    return r.stdout.strip() if r.returncode == 0 else ""
-
-
 def find_git() -> str:
-    """Homebrew's git, else Apple's when the developer tools are installed, else ''."""
-    for brew in BREW_CANDIDATES:
-        if os.path.exists(brew):
-            prefix = _run_quiet([brew, "--prefix"])
-            cand = os.path.join(prefix, "bin", "git") if prefix else ""
-            if cand and os.access(cand, os.X_OK):
-                return cand
-    if _run_quiet([XCODE_SELECT, "-p"]) and os.access(APPLE_GIT, os.X_OK):
-        return APPLE_GIT
-    return ""
+    """The git this computer's Desktop finds, else ''."""
+    return desktop.current().find_git()
 
 
 def git_path() -> str:
@@ -206,8 +157,7 @@ def git_info(cwd: str) -> dict:
     except subprocess.TimeoutExpired:
         info, ttl = {"error": "no access"}, GIT_NO_ACCESS_TTL_S
         if _git_debounce.ok(("git-access", cwd)):
-            log.warning("git lookup timed out in %s: macOS is probably waiting for agent-farm to be "
-                        "allowed under System Settings > Privacy & Security > Files and Folders", cwd)
+            log.warning("git lookup timed out in %s: %s", cwd, desktop.current().git_timeout_cause)
     except Exception as e:
         if _debounce.ok(("git", cwd)):
             log.warning("git lookup failed in %s: %r", cwd, e)
@@ -606,8 +556,8 @@ class Instance:
     status_since: Optional[float] = None
     alive: bool = True
     tty: str = ""
-    iterm_session: str = ""
-    iterm_title: str = ""
+    host_session: str = ""           # the tab or window that holds it, as its SessionHost names it
+    host_title: str = ""
     transcript: Optional[TranscriptState] = None
     agents: list[Agent] = field(default_factory=list)
     git: dict = field(default_factory=dict)      # from git_info(cwd); {} when not a repository
@@ -662,379 +612,19 @@ class Instance:
 
 
 # --------------------------------------------------------------------------- #
-# iTerm2 mapping
-# --------------------------------------------------------------------------- #
-ITERM_APP_NAME = "agent-farm"   # how iTerm2 names this connection (Scripts > Console)
-ITERM_RECHECK_S = 60.0          # a full re-read even without an announcement, in case one was missed
-ITERM_RETRY_S = 15.0            # while iTerm2 is not running, or turned the connection down
-ITERM_SETTLE_S = 0.2            # a new tab is a burst of announcements; read once after it
-ITERM_CONNECT_S = 10.0
-ITERM_CLOSE_S = 2.0             # a closing handshake gets this long before the socket is cut
-# The wait before connecting again after a connection ends: the first, doubling with each one
-# in a row that didn't settle, up to the longest. One settles by reading the map and lasting
-# ITERM_STEADY_S, so a connection iTerm2 drops at once can't become a tight reconnect loop.
-ITERM_BACKOFF_S = (1.0, 60.0)
-ITERM_STEADY_S = 60.0
-ITERM_FOCUS_S = 3.0
-
-
-def iterm_running() -> bool:
-    """Whether iTerm2 is running, from the process table: asking it through AppleScript would
-    itself start an app, and a `tell` would start iTerm2."""
-    if psutil is None:
-        return False
-    return any(p.info["name"] == "iTerm2" for p in psutil.process_iter(["name"]))
-
-
-class ITerm2Map:
-    """Which iTerm2 session owns each tty, kept over one connection to iTerm2's Python API.
-
-    The connection costs one pass (a cookie) from iTerm2, which comes through AppleScript, and
-    macOS counts every osascript run as an app launch and quit. After that iTerm2 announces each
-    tab and session that opens, closes or moves, and the map is re-read then, and once a minute
-    in case an announcement was missed. (Before, `it2 session list` ran every few seconds and
-    fetched a fresh pass every time.) When iTerm2 quits the map empties, and the connection is
-    made again once iTerm2 is running; agent-farm never starts iTerm2 itself.
-    """
-
-    def __init__(self):
-        self.by_tty: dict[str, dict] = {}
-        self.available = iterm2 is not None or os.path.exists(IT2)
-        self.connected = False
-        # For the heart in the fleet line: "starting", "not running", "connected" or "refused"
-        # (three failed connections in a row), when the map was last read (a beat), and since when
-        # the connection has been up.
-        self.state = "starting" if iterm2 is not None else "unavailable"
-        self.beat_at = 0.0                      # time.monotonic()
-        self.connected_at = 0.0                 # time.time()
-        self._failures = 0                      # consecutive failed connections
-        self._unsettled = 0                     # consecutive connections that ended before settling
-        self._thread: Optional[threading.Thread] = None
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._app = None
-        self._tokens: list = []                 # this connection's subscriptions
-        self._releasing: set = set()            # releases of connections that came too late
-
-    def start_background(self) -> None:
-        """Keep the map on a thread of its own: the connection lives in an event loop there,
-        and the once-a-second collector tick only reads by_tty."""
-        if self._thread or iterm2 is None:
-            return
-        self._thread = threading.Thread(target=self._run, name="iterm2-api", daemon=True)
-        self._thread.start()
-
-    def _run(self) -> None:
-        asyncio.run(self._follow_forever())
-
-    async def _follow_forever(self) -> None:
-        self._loop = asyncio.get_running_loop()
-        while True:
-            if not iterm_running():
-                self.by_tty = {}                # no iTerm2, no sessions in it
-                self.state = "not running"
-                await self._sleep(ITERM_RETRY_S)
-                continue
-            try:
-                connection = await self._connect()
-            except Exception as e:
-                self._failed(e)
-                await self._sleep(ITERM_RETRY_S)
-                continue
-            self._failures = 0
-            began, lost = time.monotonic(), None
-            try:
-                await self._follow(connection)
-            except Exception as e:
-                lost = e
-            finally:
-                self.connected, self.state = False, "starting"
-                app, self._app = self._app, None
-                self._forget(app)
-                await self._release(connection)
-            wait = self._next_wait(began)
-            if lost is not None:
-                self._lost(lost, wait)
-            await self._sleep(wait)
-
-    @staticmethod
-    async def _sleep(seconds: float) -> None:
-        await asyncio.sleep(seconds)
-
-    def _next_wait(self, began: float) -> float:
-        """The wait before connecting again after a connection made at `began` ended
-        (ITERM_BACKOFF_S). Every connection that ends counts against the wait unless it settled."""
-        if self.beat_at > began and time.monotonic() - began >= ITERM_STEADY_S:
-            self._unsettled = 0
-        first, longest = ITERM_BACKOFF_S
-        wait = min(longest, first * 2 ** self._unsettled)
-        self._unsettled = min(self._unsettled + 1, 32)
-        return wait
-
-    def _lost(self, e: BaseException, wait: float) -> None:
-        # Where it was raised, now and then: on 2026-11-18 every reconnect after an iTerm2 crash
-        # failed at once, and only a traceback showed why (the library's old App, see _app_for).
-        if _debounce.ok("iterm2-lost"):
-            log.info("iTerm2: lost the connection; trying again in %.0fs", wait, exc_info=e)
-        else:
-            log.info("iTerm2: lost the connection: %r; trying again in %.0fs", e, wait)
-
-    async def _release(self, connection) -> None:
-        """Let go of a connection whatever state it is in. Each one left open holds a socket here
-        and a thread in iTerm2 for good: on 2026-11-18, 509 of them used up iTerm2's threads and
-        hung it. The library's reader is stopped, iTerm2 gets ITERM_CLOSE_S to take the closing
-        handshake, and then the socket is cut regardless, since a protocol that counts itself
-        closed, or an iTerm2 that never answers, would leave it open. The cut happens on every
-        way out, a cancelled release included."""
-        websocket = getattr(connection, "websocket", None)
-        try:
-            dispatch = getattr(connection, "_Connection__dispatch_forever_future", None)
-            if dispatch is not None:
-                dispatch.cancel()
-                await asyncio.wait({dispatch}, timeout=ITERM_CLOSE_S)
-                if dispatch.done() and not dispatch.cancelled():
-                    dispatch.exception()        # seen here, so asyncio doesn't report it as lost
-            if websocket is not None:
-                await asyncio.wait_for(websocket.close(), ITERM_CLOSE_S)
-        except Exception as e:
-            log.debug("iTerm2: closing a connection: %r", e)
-        finally:
-            transport = getattr(websocket, "transport", None)
-            if transport is not None:
-                transport.abort()               # nothing to do once the socket is closed
-
-    def _forget(self, app) -> None:
-        """Take a connection's subscriptions and the library's App made over it out of the
-        library's tables, which last as long as the process does: otherwise every connection
-        adds callbacks there, and the old App keeps answering announcements. iTerm2 drops its
-        side of them with the connection."""
-        tokens, self._tokens = self._tokens + list(getattr(app, "tokens", None) or ()), []
-        for token in tokens:
-            if not (isinstance(token, tuple) and len(token) == 2):
-                continue
-            key, callback = token
-            handlers = iterm2_notifications._handlers.get(key)
-            if handlers and callback in handlers:
-                handlers.remove(callback)
-                if not handlers:
-                    del iterm2_notifications._handlers[key]
-        iterm2_forget_app()
-
-    @staticmethod
-    async def _app_for(connection):
-        """The library's App, made over this connection. The library keeps one App for the
-        whole process and refreshes it over the connection it was made with, and forgets it only
-        in Connection.run(), which agent-farm doesn't use. So after iTerm2 restarted, every new
-        connection refreshed the old App over the dead one and failed at once."""
-        iterm2_forget_app()
-        return await iterm2.async_get_app(connection)
-
-    def _failed(self, e: BaseException) -> None:
-        # One refusal is often iTerm2 starting up; a run of them is worth a warning.
-        self._failures += 1
-        if self._failures >= 3:
-            self.state = "refused"
-            if _debounce.ok("iterm2-connect"):
-                log.warning("iTerm2: could not connect %d times in a row: %r", self._failures, e)
-        else:
-            log.info("iTerm2: could not connect (%d): %r", self._failures, e)
-
-    async def _connect(self):
-        """One pass request, then the connection. The pass is in the environment only while
-        connecting, since every program agent-farm starts would inherit it, and iTerm2 takes it
-        only once anyway."""
-        if not iterm2_auth.applescript_auth_disabled():
-            pair = await asyncio.to_thread(iterm2_auth.request_cookie_and_key, True, ITERM_APP_NAME,
-                                           iterm2_auth.CommandLineApplescriptRunner)
-            cookie, key = pair.split(" ")
-            os.environ["ITERM2_COOKIE"], os.environ["ITERM2_KEY"] = cookie, key
-        try:
-            return await self._create()
-        finally:
-            os.environ.pop("ITERM2_COOKIE", None)
-            os.environ.pop("ITERM2_KEY", None)
-
-    async def _create(self):
-        """A new connection, given ITERM_CONNECT_S. One that arrives after that, or after the
-        wait was cancelled, is released instead of being left open."""
-        async def create():
-            try:
-                return await iterm2.Connection.async_create()
-            except SystemExit:                  # the library exits when iTerm2 finds it too old
-                raise RuntimeError("iTerm2 turned down this version of its Python API library") from None
-        task = asyncio.ensure_future(create())
-        try:
-            done, _ = await asyncio.wait({task}, timeout=ITERM_CONNECT_S)
-        except BaseException:
-            self._release_when_made(task)
-            raise
-        if task in done:
-            return task.result()
-        self._release_when_made(task)
-        raise TimeoutError(f"iTerm2 did not answer within {ITERM_CONNECT_S:.0f}s")
-
-    def _release_when_made(self, task) -> None:
-        def made(t) -> None:
-            if not t.cancelled() and t.exception() is None:
-                release = asyncio.ensure_future(self._release(t.result()))
-                self._releasing.add(release)
-                release.add_done_callback(self._releasing.discard)
-        task.add_done_callback(made)
-        task.cancel()
-
-    async def _follow(self, connection) -> None:
-        """Re-read the map whenever iTerm2 announces a change, and every ITERM_RECHECK_S, until
-        the connection closes."""
-        changed = asyncio.Event()
-
-        async def on_change(_connection, _message) -> None:
-            changed.set()
-        for subscribe in (async_subscribe_to_layout_change_notification,
-                          async_subscribe_to_new_session_notification,
-                          async_subscribe_to_terminate_session_notification):
-            self._tokens.append(await subscribe(connection, on_change))
-        self._app = await self._app_for(connection)
-        self.connected, self.state, self.connected_at = True, "connected", time.time()
-        log.info("iTerm2: connected, following its tabs")
-        closed = asyncio.ensure_future(connection.websocket.wait_closed())
-        try:
-            while True:
-                await self._read(self._app)
-                waiter = asyncio.ensure_future(changed.wait())
-                await asyncio.wait({waiter, closed}, timeout=ITERM_RECHECK_S,
-                                   return_when=asyncio.FIRST_COMPLETED)
-                waiter.cancel()
-                if closed.done():
-                    log.info("iTerm2: the connection closed")
-                    return
-                if changed.is_set():
-                    await asyncio.sleep(ITERM_SETTLE_S)
-                    changed.clear()
-                await self._app.async_refresh()
-        finally:
-            closed.cancel()
-
-    async def _read(self, app) -> None:
-        m = {}
-        for window in app.terminal_windows:
-            for tab in window.tabs:
-                for session in tab.sessions:
-                    tty = await session.async_get_variable("tty")
-                    if isinstance(tty, str) and tty:
-                        name = await session.async_get_variable("name")
-                        m[tty] = {"id": session.session_id, "tty": tty, "name": name if isinstance(name, str) else ""}
-        self.by_tty = m
-        self.beat_at = time.monotonic()
-
-    def refresh_once(self) -> None:
-        """Read the map over a connection of its own and close it (the collector's dump)."""
-        if iterm2 is None or not iterm_running():
-            return
-
-        async def once() -> None:
-            connection, app = await self._connect(), None
-            try:
-                app = await self._app_for(connection)
-                await self._read(app)
-            finally:
-                self._forget(app)
-                await self._release(connection)
-        try:
-            asyncio.run(once())
-        except Exception as e:
-            log.info("iTerm2: one-shot read failed: %r", e)
-
-    def lookup(self, tty: str) -> dict:
-        if not tty:
-            return {}
-        if not tty.startswith("/dev/"):
-            tty = "/dev/" + tty
-        return self.by_tty.get(tty, {})
-
-    @staticmethod
-    def activate(bundle_id: str, label: str = "") -> tuple[bool, str]:
-        """Bring an application to the front through Launch Services (`open -b`). Unlike an
-        AppleScript `activate` this needs no Automation permission, which matters now that
-        agent-farm is its own app rather than a TUI inside iTerm2."""
-        try:
-            r = subprocess.run([OPEN, "-b", bundle_id], capture_output=True, text=True, timeout=5)
-        except Exception as e:
-            log.exception("focus %s: open -b %s failed to run", label, bundle_id)
-            return False, repr(e)
-        if r.returncode == 0:
-            log.info("focus %s: activated %s", label, bundle_id)
-            return True, ""
-        msg = (r.stderr or r.stdout).strip()[:300]
-        log.warning("focus %s: open -b %s rc=%d :: %s", label, bundle_id, r.returncode, msg)
-        return False, msg or f"open exited {r.returncode}"
-
-    def focus_app(self, label: str = "") -> tuple[bool, str]:
-        """Bring the Claude desktop app to the front (sessions that run inside it have no
-        terminal to focus). The app exposes no way to select a particular conversation."""
-        return self.activate(CLAUDE_APP_BUNDLE_ID, label)
-
-    def focus(self, session_id: str, label: str = "") -> tuple[bool, str]:
-        """Bring an iTerm2 session to the front: over the connection when there is one, else
-        through `it2 session focus <session-id>` (positional)."""
-        if not self.available:
-            log.warning("focus %s: neither iTerm2's Python API nor it2 at %s", label, IT2)
-            return False, "it2 not installed"
-        if not session_id:
-            log.warning("focus %s: no iTerm2 session id mapped", label)
-            return False, "no iTerm2 session mapped"
-        # Order matters. First make iTerm2 the active app (through Launch Services: macOS
-        # ignores an app activating itself from behind another app), then have iTerm2
-        # select the tab and order its window front: an *active* app ordering a window
-        # front switches to that window's Space. The other way round raced, and macOS
-        # would activate iTerm2 on whatever window it already had on the current Space,
-        # leaving the target on a Space the user was not looking at.
-        ok, why = self.activate(ITERM_BUNDLE_ID, label)
-        if not ok:
-            return False, why
-        loop, app = self._loop, self._app
-        if self.connected and loop is not None and app is not None:
-            try:
-                asyncio.run_coroutine_threadsafe(self._select(app, session_id), loop).result(ITERM_FOCUS_S)
-                log.info("focus %s: ok (session %s)", label, session_id)
-                return True, ""
-            except Exception as e:
-                log.info("focus %s: over the connection failed (%r); trying it2", label, e)
-        if not os.path.exists(IT2):
-            return False, "iTerm2 is not connected"
-        cmd = [IT2, "session", "focus", session_id]
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
-        except Exception as e:
-            log.exception("focus %s: %s failed to run", label, " ".join(cmd))
-            return False, repr(e)
-        if r.returncode != 0:
-            msg = (r.stderr or r.stdout).strip()[:300]
-            log.warning("focus %s: rc=%d cmd=%s :: %s", label, r.returncode, " ".join(cmd), msg)
-            return False, msg or f"it2 exited {r.returncode}"
-        log.info("focus %s: ok (session %s)", label, session_id)
-        return True, ""
-
-    @staticmethod
-    async def _select(app, session_id: str) -> None:
-        session = app.get_session_by_id(session_id)
-        if session is None:
-            raise LookupError(f"no iTerm2 session {session_id}")
-        await session.async_activate(select_tab=True, order_window_front=True)
-
-
-# --------------------------------------------------------------------------- #
 # Collector
 # --------------------------------------------------------------------------- #
 class Collector:
     def __init__(self):
-        self.iterm = ITerm2Map()
+        self.host = desktop.current().session_host()
         self._transcript_paths: dict[str, Path] = {}
         # Textual's "exclusive" thread workers are only flagged as cancelled, they keep
         # running, so a slow tick would otherwise overlap the next ones over shared state.
         self._busy = threading.Lock()
 
     def start(self) -> None:
-        """Begin background work the app needs: the iTerm2 tab map, over its connection."""
-        self.iterm.start_background()
+        """Begin background work the app needs: the session host's (the Mac's iTerm2 tab map)."""
+        self.host.start()
 
     # ---- helpers ----------------------------------------------------------
     @staticmethod
@@ -1081,7 +671,7 @@ class Collector:
         m: dict[int, str] = {}
         for line in out.splitlines():
             parts = line.split()
-            if len(parts) >= 2 and parts[0].isdigit() and parts[1] not in ("??", "-"):
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1] not in ("?", "??", "-"):
                 m[int(parts[0])] = "/dev/" + parts[1]
         return m
 
@@ -1235,20 +825,8 @@ class Collector:
         return out
 
     def focus_instance(self, inst: Instance, label: str = "") -> tuple[bool, str]:
-        """Bring the session's terminal or desktop app forward where possible."""
-        if inst.is_codex:
-            app = Path("/Applications/ChatGPT.app")
-            if not app.exists():
-                return False, "Codex Desktop app not found"
-            try:
-                result = subprocess.run(["/usr/bin/open", "-a", str(app)],
-                                        capture_output=True, text=True, timeout=5)
-            except Exception as e:
-                return False, repr(e)
-            return (True, "") if result.returncode == 0 else (False, (result.stderr or "open failed")[:300])
-        if inst.is_app:
-            return self.iterm.focus_app(label)
-        return self.iterm.focus(inst.iterm_session, label)
+        """Bring whatever hosts this session to the front: its terminal, or its desktop app."""
+        return self.host.focus(inst, label)
 
     @staticmethod
     def _process_table() -> list:
@@ -1343,9 +921,8 @@ class Collector:
     def _fill_instance(self, inst: Instance, ttys: dict[int, str], shells: list[Shell], now: float) -> None:
         if inst.alive:
             inst.tty = ttys.get(inst.pid, "")
-            it = self.iterm.lookup(inst.tty)
-            inst.iterm_session = it.get("id", "")
-            inst.iterm_title = clean_text(it.get("title") or it.get("name"))
+            inst.host_session, title = self.host.locate(inst)
+            inst.host_title = clean_text(title)
         tpath = self._find_transcript(inst.session_id, inst.cwd) if inst.session_id else None
         if tpath:
             inst.transcript = tail_for(tpath)
@@ -1380,21 +957,6 @@ class Collector:
 # --------------------------------------------------------------------------- #
 # Formatting helpers shared with the TUI
 # --------------------------------------------------------------------------- #
-def fmt_age(ts: Optional[float], now: Optional[float] = None) -> str:
-    if not ts:
-        return "—"
-    d = int((now or time.time()) - ts)
-    if d < 0:
-        d = 0
-    if d < 60:
-        return f"{d}s"
-    if d < 3600:
-        return f"{d // 60}m{d % 60:02d}s"
-    if d < 86400:
-        return f"{d // 3600}h{(d % 3600) // 60:02d}m"
-    return f"{d // 86400}d{(d % 86400) // 3600}h"
-
-
 def fmt_tokens(n: int) -> str:
     if n >= 1_000_000:
         return f"{n / 1_000_000:.1f}M"
@@ -1411,12 +973,12 @@ STATUS_GLYPH = {
 
 if __name__ == "__main__":
     c = Collector()
-    c.iterm.refresh_once()           # the app follows iTerm2 on a thread; the dump is one-shot
+    c.host.refresh_once()            # the app follows the host on a thread; the dump is one-shot
     for inst in c.snapshot():
         print(f"{STATUS_GLYPH.get(inst.status, '?')} [{inst.pid}] {inst.name or '(unnamed)'}  "
               f"{inst.project}{'@' + inst.branch if inst.branch else ''}  {inst.status} {fmt_age(inst.status_since)}  "
               f"ctx={fmt_tokens(inst.transcript.context_tokens) if inst.transcript else '?'}  "
-              f"tty={inst.tty} iterm={inst.iterm_title!r}")
+              f"tty={inst.tty} host={inst.host_title!r}")
         print(f"    prompt : {inst.last_prompt}")
         print(f"    doing  : {inst.activity}")
         for a in inst.agents:

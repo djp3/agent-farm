@@ -141,6 +141,66 @@ def test_the_lock_pins_each_library_where_the_requirements_do():
                 f"{path} pins {name}=={version}, requirements.lock has {lock.get(norm(name))}: regenerate the lock"
 
 
+def test_a_python_other_than_the_builds_stops_it_before_any_library_is_looked_at(monkeypatch, capsys):
+    """Both platforms build the core with BUILD_PYTHON. Ubuntu 24.04's python3 is 3.12, so a
+    .venv made from it would otherwise build a Linux core unlike the Mac's."""
+    monkeypatch.setattr(check_requirements, "BUILD_PYTHON", (3, 99))
+    looked = []
+    monkeypatch.setattr(check_requirements, "problems", lambda path: looked.append(path) or [])
+    assert check_requirements.main(["requirements.txt", "requirements-build.txt"]) == 1
+    said = capsys.readouterr().err
+    running = "{}.{}".format(*sys.version_info[:2])
+    assert f"the core is built with Python 3.99, and the Python it would use" in said
+    assert f"is {running}. Make the venv again with Python 3.99:" in said
+    assert "python3.99 -m venv --clear " in said
+    assert "/bin/pip install -r requirements.txt -r requirements-build.txt" in said
+    assert looked == []
+
+
+def test_every_workflow_sets_up_the_python_the_build_checks_for():
+    """The Mac release, the Linux package and Linux CI all build with the one Python."""
+    import re
+    want = ".".join(map(str, check_requirements.BUILD_PYTHON))
+    found = {(path.name, version) for path in (ROOT / ".github" / "workflows").glob("*.yml")
+             for version in re.findall(r'python-version:\s*"?([0-9.]+)"?', path.read_text())}
+    assert {name for name, _ in found} >= {"release.yml", "linux-ci.yml"}
+    assert {version for _, version in found} == {want}, found
+    assert f"python{want} -m venv" in (ROOT / "scripts" / "build_app.sh").read_text()
+    assert f"python{want} -m venv" in (ROOT / "scripts" / "build_deb.sh").read_text()
+
+
+def _locked(lock: Path) -> dict[str, tuple[str, int]]:
+    """name -> (version, number of hashes) for each pin in a pip-compile --generate-hashes lock."""
+    import re
+    pins, name = {}, None
+    for line in lock.read_text().splitlines():
+        if m := re.match(r"^([A-Za-z0-9_.-]+)==(\S+) \\$", line):
+            name = m.group(1).lower()
+            pins[name] = (m.group(2), 0)
+        elif name and line.strip().startswith("--hash=sha256:"):
+            pins[name] = (pins[name][0], pins[name][1] + 1)
+    return pins
+
+
+def test_pytest_is_installed_only_from_its_hash_lock():
+    """CI runs the whole suite with pytest, so pytest and its dependencies are hash-checked like
+    the app's libraries, never installed as whatever PyPI has that day."""
+    test_lock = _locked(ROOT / "requirements-test.lock")
+    app_lock = _locked(ROOT / "requirements.lock")
+    pinned = [line for line in (ROOT / "requirements-test.txt").read_text().splitlines()
+              if line and not line.startswith("#")]
+    assert pinned == ["-c requirements.lock", "pytest==" + test_lock["pytest"][0]]
+    assert all(count for _, count in test_lock.values()), test_lock
+    assert {"pytest", "pluggy", "iniconfig"} <= test_lock.keys()
+    for name in test_lock.keys() & app_lock.keys():
+        assert test_lock[name][0] == app_lock[name][0], name
+    texts = [path.read_text() for path in (ROOT / ".github" / "workflows").glob("*.yml")]
+    texts.append((ROOT / "DEVELOPMENT.md").read_text())
+    for text in texts:
+        assert "pip install pytest" not in text
+    assert sum("--require-hashes -r requirements-test.lock" in text for text in texts) >= 3
+
+
 # --- build_app.sh's own lines for the Python core, run against stand-ins -----------------------
 
 NO_RICH = ('Traceback (most recent call last):\n  File "main.py", line 28, in <module>\n'

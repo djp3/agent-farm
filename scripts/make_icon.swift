@@ -1,7 +1,7 @@
 // Draws the agent-farm app icon, the rooster emoji on the app's dark rounded square, and
 // writes an .icns.   usage: swift scripts/make_icon.swift <rooster image> <out.icns>
 // The rooster is Noto Emoji's 3D U+1F413 (3D/png/512/emoji_u1f413.png, Google LLC); see
-// macos/Resources/NOTICE-noto-emoji.txt. Apple's own emoji artwork is not licensed for
+// resources/NOTICE-noto-emoji.txt. Apple's own emoji artwork is not licensed for
 // redistribution, so it must not be used here. The art is 512 px, so the 1024 px slot is
 // upscaled with high-quality interpolation. Any image NSImage reads works, SVG included.
 import AppKit

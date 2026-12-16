@@ -6,7 +6,7 @@ set -euo pipefail
 APP=${1:?usage: sign_app.sh <app> [identity]}
 IDENTITY=${2:--}
 cd "$(dirname "$0")/.."
-PY_ENT=packaging/python.entitlements
+PY_ENT=packaging/macos/python.entitlements
 
 # Developer ID builds get the hardened runtime (notarization requires it); Sparkle.framework
 # and the Python tree are signed by the same team, so library validation passes. Ad-hoc
