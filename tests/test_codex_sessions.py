@@ -508,3 +508,22 @@ def test_the_detail_pane_shows_a_codex_sessions_repository_and_nothing_made_up(t
     assert "@ orchard-branch" in text and str(tmp_path) in text
     for claim in ("not a git repository", "started", "transcript", "model"):
         assert claim not in text
+
+
+def test_the_app_server_is_told_this_version_and_asked_only_for_metadata(tmp_path):
+    """A stand-in codex that answers every request, and writes down what it was sent."""
+    log = tmp_path / "sent.jsonl"
+    codex = tmp_path / "codex"
+    codex.write_text(f"#!{sys.executable}\n" + "import json, sys\nfor line in sys.stdin:\n"
+                     f"    open({str(log)!r}, 'a').write(line); m = json.loads(line)\n"
+                     "    if 'id' in m: print(json.dumps({'id': m['id'], 'result': {'thread': {'name': 'orchard'}}}), flush=True)\n")
+    codex.chmod(0o755)
+    client = codex_sessions.AppServerClient(str(codex))
+    try:
+        assert client.metadata("thr_1") == {"name": "orchard"}
+    finally:
+        client.close()
+    sent = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [m["method"] for m in sent] == ["initialize", "initialized", "thread/read"]
+    assert sent[0]["params"]["clientInfo"]["version"] == (ROOT / "VERSION").read_text().strip()
+    assert sent[2]["params"] == {"threadId": "thr_1", "includeTurns": False}

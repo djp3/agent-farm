@@ -20,7 +20,7 @@ import threading
 import time
 
 import desktop
-from apppaths import codex_events_file
+from apppaths import app_version, codex_events_file
 from collector import Instance, clean_text
 
 log = logging.getLogger("agent_farm.codex")
@@ -65,7 +65,7 @@ class AppServerClient:
         self.buffer.clear()
         response_id = 0
         self.proc.stdin.write((json.dumps({"method": "initialize", "id": response_id, "params": {
-            "clientInfo": {"name": "agent_farm", "title": "agent-farm", "version": "0.2.38"},
+            "clientInfo": {"name": "agent_farm", "title": "agent-farm", "version": app_version() or "unknown"},
             "capabilities": {"experimentalApi": False},
         }}) + "\n").encode())
         self.proc.stdin.flush()
