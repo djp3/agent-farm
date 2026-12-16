@@ -46,7 +46,7 @@ class Proc(NamedTuple):
     """One process, as the process table has it."""
     pid: int
     ppid: int
-    name: str                # the system may cut a long one short (the Mac after 16 characters)
+    name: str                # the system may cut a long one short (to 16 characters on the Mac, 15 on Linux)
     tty: str | None = None   # its terminal ("/dev/ttys003"), "" for none, None when the table does not say
 
 

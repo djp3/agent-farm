@@ -660,8 +660,8 @@ class Collector:
 
     @staticmethod
     def _ttys_for(pids: list[int], procs: Sequence[desktop.Proc] = ()) -> dict[int, str]:
-        """pid -> /dev/ttysNNN, from the process table where it says (the Mac's), and for the
-        rest via one `ps` call. (psutil caches the tty table at first use, so terminals opened
+        """pid -> /dev/ttysNNN, from the process table where it says, and for the rest via
+        one `ps` call. (psutil caches the tty table at first use, so terminals opened
         after the monitor started would come back empty.)"""
         told = {p.pid: p.tty for p in procs if p.tty is not None}
         m = {pid: told[pid] for pid in pids if told.get(pid)}
