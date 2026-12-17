@@ -14,19 +14,18 @@ APP_ID = "net.djp3.agent-farm"
 try:
     import gi
 
-    gi.require_version("Gdk", "3.0")
-    gi.require_version("Gtk", "3.0")
-    gi.require_version("Vte", "2.91")
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Vte", "3.91")          # VTE 2.91 as built for GTK 4
     from gi.repository import GLib
 
     # Before Gtk loads: on X11 the window's WM_CLASS is made from the program name, which is
     # otherwise this script's file name.
     GLib.set_prgname(APP_ID)
-    from gi.repository import Gdk, Gio, Gtk, Vte
+    from gi.repository import Gio, Gtk, Vte
 except (ImportError, ValueError) as exc:
     print(
-        "GTK/VTE dependencies are missing. Install python3-gi, gir1.2-gtk-3.0, "
-        "and gir1.2-vte-2.91.",
+        "GTK/VTE dependencies are missing. Install python3-gi, gir1.2-gtk-4.0, "
+        "and gir1.2-vte-3.91.",
         file=sys.stderr,
     )
     raise SystemExit(1) from exc
@@ -55,30 +54,34 @@ def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
     window.set_default_size(1120, 760)
 
     outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-    window.add(outer)
-    menu = Gtk.MenuBar()
+    window.set_child(outer)
+    # A row of flat buttons: GTK 4's menu bar holds menus only, and each of these acts at once.
+    menu = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
     for label, action in (
         ("Restart Monitor", "app.restart"),
         ("Open Log Folder", "app.open-logs"),
         ("About", "app.about"),
         ("Quit", "app.quit"),
     ):
-        item = Gtk.MenuItem(label=label)
-        item.connect("activate", lambda _item, name=action: app.activate_action(name.removeprefix("app."), None))
+        item = Gtk.Button(label=label, has_frame=False, focus_on_click=False)
+        item.connect("clicked", lambda _item, name=action: app.activate_action(name.removeprefix("app."), None))
         menu.append(item)
-    outer.pack_start(menu, False, False, 0)
+    outer.append(menu)
 
-    status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-    status = Gtk.Label(label="Starting monitor…", xalign=0)
-    status_row.pack_start(status, True, True, 8)
+    status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16,
+                         margin_start=8, margin_end=8, margin_top=4, margin_bottom=4)
+    status = Gtk.Label(label="Starting monitor…", xalign=0, hexpand=True)
+    status_row.append(status)
     restart = Gtk.Button(label="Restart Monitor")
-    status_row.pack_end(restart, False, False, 8)
-    outer.pack_start(status_row, False, False, 4)
+    status_row.append(restart)
+    outer.append(status_row)
 
     terminal = Vte.Terminal()
     terminal.set_scrollback_lines(10000)
     terminal.set_size(120, 40)
-    outer.pack_start(terminal, True, True, 0)
+    terminal.set_hexpand(True)
+    terminal.set_vexpand(True)
+    outer.append(terminal)
     window._agent_farm_terminal = terminal
     window._agent_farm_status = status
     window._agent_farm_core = core_path
@@ -91,7 +94,6 @@ def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
 
     listening = False       # the monitor is up and reads its keys: while it has a title set
     told = True             # what it was last told of the window; it starts out taking it to be seen
-    minimized = False
     painted = None          # whether the window was since the last look; None before it ever was
     shown = True            # what the last look made of that
 
@@ -100,7 +102,7 @@ def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
         draws nothing in between, and goes on reading the sessions. (The Mac's window does so
         too: tellSight.)"""
         nonlocal told
-        seen = shown and not minimized
+        seen = shown and not window.is_suspended()
         if listening and seen != told:
             told = seen
             terminal.feed_child(IN_SIGHT if seen else OUT_OF_SIGHT)
@@ -111,9 +113,11 @@ def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
         tell_sight()        # one started while its window was out of sight is told so now
 
     def look() -> bool:
-        """GTK 3 has no word for a window wholly behind others or on another workspace. But a
-        desktop does not have such a window painted (on Wayland; on X11 it depends on the
-        desktop). So it asks to be painted, and by the next look it was, or it cannot be seen.
+        """GTK's word for a window that cannot be seen ("suspended") often does not come. The
+        desktop says it, minimized or wholly covered, but on Wayland GTK takes it in with the
+        next frame, and a window that cannot be seen is given none (4.14 and 4.18 alike). That
+        is the sign to go by: the window asks to be painted, and by the next look it was, or it
+        cannot be seen. (On X11 it depends on the desktop, though GTK does say minimized there.)
         What it asked for stays asked: it is painted the moment it comes back (after_paint). One
         that was never painted at all says nothing, and is taken to be seen: a monitor that rests
         while someone looks at it is worse than one that never does."""
@@ -130,12 +134,6 @@ def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
         if not shown:
             shown = True
             tell_sight()
-
-    def state_changed(_window, event) -> bool:
-        nonlocal minimized
-        minimized = bool(event.new_window_state & Gdk.WindowState.ICONIFIED)
-        tell_sight()
-        return False
 
     def spawn() -> None:
         nonlocal listening, told
@@ -229,17 +227,17 @@ def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
     restart.connect("clicked", lambda *_: stop_child(restart=True) if window._agent_farm_pid else spawn())
     terminal.connect("child-exited", child_exited)
     terminal.connect("window-title-changed", title_changed)
-    window.connect("window-state-event", state_changed)
+    window.connect("notify::suspended", lambda *_: tell_sight())
     window.connect("realize", lambda _window: window.get_frame_clock().connect("after-paint", after_paint))
     GLib.timeout_add_seconds(LOOK_S, look)
 
-    def on_delete(_window, _event):
+    def on_close(_window):
         if window._agent_farm_pid is not None:
             window._agent_farm_closing = True
             stop_child()
             return True
         return False
-    window.connect("delete-event", on_delete)
+    window.connect("close-request", on_close)
     window._agent_farm_spawn = spawn
     window._agent_farm_stop = stop_child
     return window
@@ -273,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
             window = create_window(core_path, version)
             window._agent_farm_smoke = args.smoke_test
             window_ref["window"] = window
-        window.show_all()
+        window.present()
         if window._agent_farm_pid is None:
             window._agent_farm_spawn()
         if window._agent_farm_pid is None:
@@ -305,8 +303,7 @@ def main(argv: list[str] | None = None) -> int:
         dialog.set_version(version)
         dialog.set_comments("Monitor Claude Code sessions")
         dialog.set_logo_icon_name("agent-farm")
-        dialog.run()
-        dialog.destroy()
+        dialog.present()
 
     def quit_app(_action, _param):
         window = window_ref.get("window")

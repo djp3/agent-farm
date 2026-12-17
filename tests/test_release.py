@@ -333,7 +333,7 @@ def test_linux_ci_and_release_workflows_build_the_versioned_deb():
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
     assert "runs-on: ubuntu-24.04" in ci
     assert "pull_request:" in ci and "push:" in ci
-    assert "gir1.2-vte-2.91" in ci and "xvfb" in ci
+    assert "gir1.2-vte-3.91" in ci and "xvfb" in ci
     assert "scripts/build_deb.sh" in ci
     assert "runs-on: ubuntu-24.04" in release
     assert "needs: release" in release

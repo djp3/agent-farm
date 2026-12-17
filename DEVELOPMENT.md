@@ -4,7 +4,7 @@ The monitor is a Python [Textual](https://textual.textualize.io) program. The Ma
 thin native shell around it: a window with a [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)
 terminal that runs a PyInstaller build of the Python code, plus
 [Sparkle](https://sparkle-project.org) for updates. Everything the monitor does happens in
-Python, so day-to-day development never touches Swift or the bundle. Linux uses a GTK 3 / VTE
+Python, so day-to-day development never touches Swift or the bundle. Linux uses a GTK 4 / VTE
 2.91 host with the PyGObject bindings around the same core and ships as a Debian package.
 
 ## Layout
@@ -103,10 +103,12 @@ on another desktop) and when they can be seen again, by the keys F34 and F35, wh
 has. In between the monitor draws nothing, which is over half of its work, and goes on with the
 rest: it reads the sessions, reports to agent-grange and keeps the title up (`AgentFarm.see`). A
 window speaks only while the monitor has a title set, since before that nothing is listening. The
-Mac says outright when a window cannot be seen. GTK 3 only says when one is minimized, so the Linux
-window also asks to be painted every five seconds: a desktop does not paint a window that is wholly
-covered. That holds on Wayland; on X11 it depends on the desktop, and one that paints all the same
-has a monitor that draws as before. So does any other terminal, iTerm2 say, which says nothing.
+Mac says outright when a window cannot be seen. On Linux GTK 4 has a word for it, `suspended`, that
+often does not come: on Wayland GTK takes it in with the window's next frame, and a window that cannot
+be seen is given none (GTK 4.14 and 4.18). So the Linux window also asks to be painted every five
+seconds, and goes by whether it was. On X11 that depends on the desktop, and where a covered window is
+painted all the same the monitor draws as before. So it does in any other terminal, iTerm2 say, which
+says nothing.
 
 Another platform, Windows say, is a sibling of these two: a `windows_desktop.py` with its
 `Desktop` and `SessionHost`, named in `current()`; a host app in `windows/`; a build script; and
@@ -126,8 +128,8 @@ and Linux, and would move behind the interface then:
 
 On Ubuntu 24.04 or Linux Mint 22.3, install the host and package dependencies:
 
-    sudo apt install dpkg-dev gir1.2-gtk-3.0 gir1.2-vte-2.91 libgtk-3-0 libvte-2.91-0 \
-        python3-gi wmctrl x11-utils xauth xvfb
+    sudo apt install dpkg-dev gir1.2-gtk-4.0 gir1.2-vte-3.91 libgtk-4-1 libvte-2.91-gtk4-0 \
+        python3-gi wmctrl x11-utils xauth xvfb mutter dbus
 
 Linux settings use `$XDG_CONFIG_HOME/agent-farm` (default `~/.config/agent-farm`), and logs
 and state use `$XDG_STATE_HOME/agent-farm` (default `~/.local/state/agent-farm`).

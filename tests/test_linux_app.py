@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -118,14 +119,25 @@ print("closed after", time.monotonic() - closed[0])
     assert _has_ended(int((tmp_path / "pid").read_text()))
 
 
-def _heard_out_of_sight(tmp_path, steps: str) -> dict[str, list[bytes]]:
+X11 = ["xvfb-run", "-a"]
+# GNOME's own compositor, with a screen that is not there.
+WAYLAND = ["dbus-run-session", "--", "mutter", "--headless", "--wayland", "--no-x11",
+           "--virtual-monitor", "1280x720", "--"]
+
+
+def _heard_out_of_sight(tmp_path, steps: str, screen: list[str] = X11) -> dict[str, list[bytes]]:
     """What a monitor hears from its window while `steps` run beside it, in the window's own
-    process: at(seconds, do) does something then, and note(name) keeps what was heard so far."""
+    process: at(seconds, do) does something then, and note(name) keeps what was heard so far.
+    The monitor draws once a second, as the real one does."""
+    heard, runtime = tmp_path / "heard", tmp_path / "runtime"
+    heard.mkdir()
+    runtime.mkdir(mode=0o700)
     fake = tmp_path / "fake-core"
     fake.write_text(f"""#!/bin/sh
 stty raw -echo
 printf '\\033]0;a made-up title\\007'
-exec cat > {tmp_path}/heard
+(while sleep 1; do date; done) &
+exec cat > {heard}/all
 """)
     fake.chmod(0o755)
     code = f"""
@@ -134,16 +146,17 @@ spec = importlib.util.spec_from_file_location("host", {HOST!r})
 host = importlib.util.module_from_spec(spec); spec.loader.exec_module(host)
 host.LOOK_S = 1
 from gi.repository import GdkX11
-here, made, opened = pathlib.Path({str(tmp_path)!r}), host.create_window, []
-x = ctypes.CDLL("libX11.so.6"); x.XOpenDisplay.restype = ctypes.c_void_p
-def on_screen(there):                       # as a window manager minimizes a window, and puts it back
+here, made, opened, over = pathlib.Path({str(heard)!r}), host.create_window, [], []
+def on_screen(there):                       # as an X11 window manager minimizes a window, and puts it back
+    x = ctypes.CDLL("libX11.so.6"); x.XOpenDisplay.restype = ctypes.c_void_p
     display = ctypes.c_void_p(x.XOpenDisplay(None))
-    (x.XMapWindow if there else x.XUnmapWindow)(display, ctypes.c_ulong(opened[0].get_window().get_xid()))
+    (x.XMapWindow if there else x.XUnmapWindow)(display, ctypes.c_ulong(opened[0].get_surface().get_xid()))
     x.XCloseDisplay(display)
-def painted(so):                            # as a desktop stops painting a window wholly behind others
-    gdk = opened[0].get_window()
-    gdk.thaw_updates() if so else gdk.freeze_updates()
-def note(name): shutil.copy(here / "heard", here / name)
+def cover():
+    over.append(host.Gtk.Window(title="another window"))
+    over[0].maximize()
+    over[0].present()
+def note(name): shutil.copy(here / "all", here / name)
 def at(seconds, do, *args): host.GLib.timeout_add(int(seconds * 1000), lambda: do(*args) and False)
 def create_window(*args):
     opened.append(made(*args))
@@ -152,14 +165,16 @@ host.create_window = create_window
 {steps}
 host.main(["--smoke-test", "--core", {str(fake)!r}])
 """
-    run = subprocess.run(["xvfb-run", "-a", "/usr/bin/python3", "-c", code], capture_output=True, text=True,
-                         env={**os.environ, "GDK_BACKEND": "x11"}, timeout=40)
+    run = subprocess.run([*screen, "/usr/bin/python3", "-c", code], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "XDG_RUNTIME_DIR": str(runtime),
+                              "GDK_BACKEND": "x11" if screen is X11 else "wayland"})
     assert "Traceback" not in run.stderr, run.stderr
-    names = [p.name for p in tmp_path.iterdir() if p.name not in ("heard", "fake-core")]
-    return {name: re.findall(rb"\x1b\[5739[78]u", (tmp_path / name).read_bytes()) for name in names}
+    return {p.name: re.findall(rb"\x1b\[5739[78]u", p.read_bytes()) for p in heard.iterdir() if p.name != "all"}
 
 
 GONE, BACK = b"\x1b[57397u", b"\x1b[57398u"
+on_gnome = pytest.mark.skipif(not (shutil.which("mutter") and shutil.which("dbus-run-session")),
+                              reason="needs mutter, GNOME's compositor")
 
 
 def test_the_monitor_hears_when_its_window_is_minimized_and_when_it_is_back(tmp_path):
@@ -169,11 +184,22 @@ at(5.1, on_screen, True); at(7, note, "back"); at(7.1, lambda: opened[0].close()
     assert heard == {"in-sight": [], "gone": [GONE], "back": [GONE, BACK]}
 
 
-def test_the_monitor_hears_when_its_window_is_no_longer_painted(tmp_path):
+@on_gnome
+def test_on_wayland_the_monitor_hears_when_its_window_is_covered_and_uncovered(tmp_path):
+    """The desktop tells GTK, which does not pass it on: GTK would with the next frame, and a
+    window that cannot be seen is given none. So this goes by the frames."""
     heard = _heard_out_of_sight(tmp_path, """
-at(3.5, painted, False); at(8, note, "covered"); at(8.1, painted, True); at(9, note, "back")
-at(9.1, lambda: opened[0].close())""")
-    assert heard == {"covered": [GONE], "back": [GONE, BACK]}
+at(5, note, "in-sight"); at(5.1, cover); at(14, note, "covered")
+at(14.1, lambda: over[0].destroy()); at(16, note, "back"); at(16.1, lambda: opened[0].close())""", WAYLAND)
+    assert heard == {"in-sight": [], "covered": [GONE], "back": [GONE, BACK]}
+
+
+@on_gnome
+def test_on_wayland_the_monitor_hears_when_its_window_is_minimized(tmp_path):
+    heard = _heard_out_of_sight(tmp_path, """
+at(5, note, "in-sight"); at(5.1, lambda: opened[0].minimize()); at(14, note, "minimized")
+at(14.1, lambda: opened[0].close())""", WAYLAND)
+    assert heard == {"in-sight": [], "minimized": [GONE]}
 
 
 def test_a_monitor_started_out_of_sight_is_told_once_it_listens(tmp_path):
