@@ -8,16 +8,16 @@ puts your whole fleet in one window, with whatever needs you at the top, so your
 moving and you step in when needed. Engineered first for Claude Code, with Codex Desktop
 sessions shown alongside.
 
-**[Download for Mac](https://github.com/djp3/agent-farm/releases/latest)** · macOS 27+ on
-Apple silicon · free and open source
+**[Download for Mac or Linux](https://github.com/djp3/agent-farm/releases/latest)** · macOS 27+ on
+Apple silicon · Ubuntu 24.04 and Linux Mint 22.3 on x86_64 · free and open source
 
 ![agent-farm showing a fleet of Claude Code sessions with the usage panel, project graph and detail pane](docs/screenshot.png)
 
 ### The agent that needs you is always on top
 
-Every session in iTerm2 and the Claude desktop app lands on one list, with whoever has waited
-longest first. Pick one, press `o`, and you're in its tab (this is surprisingly great). One
-🐓 per session in the title bar for any agent that's busy or waiting.
+Every Claude Code session on your computer lands on one list, whatever terminal or app it runs in,
+with whoever has waited longest first. Pick one, press `o`, and you're in its tab (this is
+surprisingly great). One 🐓 per session in the title bar for any agent that's busy or waiting.
 
 ### The whole team at a glance
 
@@ -37,33 +37,26 @@ marks an even pace, so you know you're running hot while there's still time to s
 Claude Code quietly deletes sessions 30 days after their last use. agent-farm lists the ones
 going next, and one click (or `k`) gives any of them another 30 days before purging their context.
 
-### Installs nothing. Stays on your Mac.
+### Installs nothing. Stays on your computer.
 
-No hooks or plugins are installed for Claude Code. Codex status is optional and uses local,
-user-reviewed hooks. agent-farm reads the files Claude Code already writes, checks the process
-list, and listens to iTerm2 over one quiet connection. It sends none of your work anywhere: its only
-network traffic is a daily update check with GitHub and, if you turn plan limits on, the same
-usage and credit balance requests Claude Code makes. If you turn on reporting to
-agent-grange, the names and states of the sessions you pick go to the agent-grange on your
-own Mac, which shares them with your team. By default agent-farm only reads local data, apart
-from changing Claude session file times when you press keep. Opting into Codex adds or removes
-agent-farm's marked handlers in Codex's user `hooks.json`.
+No hooks or plugins are installed for Claude Code. agent-farm reads the files Claude Code already
+writes, checks the process list and, on the Mac, listens to iTerm2 over one quiet connection. It
+only reads, apart from changing the file times of a Claude session when you press keep.
 
-Codex Desktop sessions, on the Mac and on Linux, are opt-in and use local, user-reviewed
-lifecycle hooks. From a source checkout, run `.venv/bin/python main.py --install-codex-hooks`, then review and trust the
-agent-farm definition in Codex Desktop Settings > Hooks. The installer merges its marked handlers
-into `$CODEX_HOME/hooks.json` (or `~/.codex/hooks.json`) and preserves other hooks. It stores only
-session, turn and subagent IDs, event names, receipt times, and the source on `SessionStart`; it never stores
-prompt text, tool input, or transcript content. The local app-server resolves the title and working
-folder for each observed session ID without requesting conversation items. Team sharing uses the
-existing owner, title-pattern, and agent-grange flow. `busy` expires after 15 minutes, `waiting`
-after 30 minutes, and `SessionEnd` marks the session `dead`. See the
-[Codex session sharing guide](docs/codex-session-sharing.md) for source and packaged-app commands,
-manual configuration, privacy details, verification, and removal. For the official behavior,
-see [Codex Hooks](https://developers.openai.com/codex/hooks) and
-[Codex app-server](https://developers.openai.com/codex/app-server).
+It sends none of your work anywhere. Its only network traffic is a daily update check with GitHub (on
+the Mac) and, if you turn plan limits on, the same usage and credit balance requests Claude Code
+makes. If you turn on reporting to agent-grange, the names and states of the sessions you pick go to
+the agent-grange on your own computer, which shares them with your team.
+
+**Codex Desktop sessions are opt-in**, on the Mac and on Linux. One command adds agent-farm's marked
+handlers to Codex's `hooks.json`, and you approve them in Codex's own settings. They record IDs, event
+names and times, never your prompts or Codex's output. The
+[Codex session sharing guide](docs/codex-session-sharing.md) has the steps, the privacy details and how
+to remove them.
 
 ## Install
+
+### Mac
 
 1. Download `agent-farm-<version>.zip` from the
    [latest release](https://github.com/djp3/agent-farm/releases/latest), unzip it and drag
@@ -75,25 +68,9 @@ with its notes. **agent-farm ▸ Check for Updates…** checks now. Each update,
 updates it comes in, is signed, and the app takes nothing that isn't.
 
 You need macOS 27 (Golden Gate) or later on Apple silicon. Claude Code and Codex Desktop are
-both optional; Codex sessions require the reviewed hook setup described above. To reach iTerm2
-tabs, turn on iTerm2's Python API (iTerm2 ▸ Settings ▸ General ▸ Magic ▸ Enable Python API).
-
-### Linux
-
-The Linux desktop app targets **Ubuntu 24.04 x86_64** and **Linux Mint 22.3 x86_64**.
-Download `agent-farm_<VERSION>_amd64.deb` from the
-[latest release](https://github.com/djp3/agent-farm/releases/latest), then install it:
-
-    sudo apt install ./agent-farm_<VERSION>_amd64.deb
-
-Launch agent-farm from the application menu. Its configuration is stored in
-`$XDG_CONFIG_HOME/agent-farm` (default `~/.config/agent-farm`) and its logs/state in
-`$XDG_STATE_HOME/agent-farm` (default `~/.local/state/agent-farm`). Removing or reinstalling
-the package does not remove these user files.
-
-External-terminal focus is **best-effort on X11** and depends on the terminal and window
-manager exposing a usable process-to-window mapping. The first release does not support
-external-window focus on **Wayland**; monitoring continues to work.
+both optional; Codex sessions need the [hooks](docs/codex-session-sharing.md) first. For `o` to open
+a session's tab it has to run in iTerm2, with its Python API on (iTerm2 ▸ Settings ▸ General ▸
+Magic ▸ Enable Python API). Sessions in other terminals are listed all the same.
 
 **On macOS 26 (Tahoe) or earlier?** The app is built for macOS 27, so it can't run on an
 earlier macOS: macOS refuses to open it and says it needs macOS 27.0 or later. In a copy you
@@ -116,6 +93,22 @@ You may be asked for a few permissions along the way, all optional:
 - **iTerm2 access**, the first time agent-farm connects to it, lets agent-farm tell which
   tab each session is in and lets `o` open it.
 - **Keychain access**, only if you turn on plan limits. See [The usage panel](#the-usage-panel).
+
+### Linux
+
+The Linux desktop app targets **Ubuntu 24.04 x86_64** and **Linux Mint 22.3 x86_64**.
+Download `agent-farm_<VERSION>_amd64.deb` from the
+[latest release](https://github.com/djp3/agent-farm/releases/latest), then install it:
+
+    sudo apt install ./agent-farm_<VERSION>_amd64.deb
+
+Launch agent-farm from the application menu. There are no automatic updates on Linux: to update,
+install the newer release's `.deb` the same way. Your settings and log stay when the package is
+removed or reinstalled ([where they are](#files-and-logs)).
+
+On X11, `o` brings a session's terminal window forward. This is **best-effort**: it depends on the
+terminal and the window manager saying which window belongs to which program. On **Wayland** `o`
+cannot bring windows forward; everything else works.
 
 ## The window
 
@@ -150,7 +143,7 @@ you.
 | enter / space | fold or unfold the row's subagents and shells |
 | tab | move between the tree and the expiring pane |
 | k | in the expiring pane: keep the selected session another 30 days |
-| o | open that session: bring its iTerm2 tab, or the Claude desktop app, forward |
+| o | open that session: bring its iTerm2 tab (on Linux, its terminal window), the Claude desktop app or the ChatGPT app forward |
 | d | show / hide the detail pane (it hides itself when the window is short) |
 | u | show / hide the usage graph |
 | p | show / hide the project graph (with both graphs hidden the right column closes) |
@@ -165,7 +158,7 @@ A click on a row selects it and leaves it folded or unfolded as it was; only a c
 triangle folds or unfolds it. That works from another app too: the click that brings
 agent-farm forward also lands on the row.
 
-The View menu changes the text size (⌘+ / ⌘-, and ⌘0 for the default), picks any
+On the Mac, the View menu changes the text size (⌘+ / ⌘-, and ⌘0 for the default), picks any
 fixed-pitch font installed on the Mac, and toggles font smoothing; the window remembers all
 of that with its size and place. On a non-Retina display a larger size or a font such as
 Menlo reads steadier.
@@ -192,7 +185,7 @@ otherwise takes the state's color. The summary after it is colored only when it 
 | session **idle**, or idle while a command it started runs | blue | white | default |
 | subagent **dormant** (finished, can be messaged again), or waiting on its own command | blue | blue | default |
 | subagent **stale** (stopped mid-task); a shell whose agent is stale | gray | gray | gray |
-| session **inactive**: a registry entry left behind, or an unregistered process | gray | gray | gray |
+| session **inactive**: a registry entry left behind, an unregistered process, or a Codex session whose state is not known | gray | gray | gray |
 | subagent **archived** (from an earlier run, or stopped over a day ago; log only), and the archive row | dark gray | dark gray | dark gray |
 | session agent-farm could not read (see the log) | red | red | red |
 
@@ -201,7 +194,7 @@ names are where you can step in.
 The selected row keeps its colors on a navy bar.
 
 After the name comes the **agent strip** column: a cyan `⧉` first when the session runs
-inside the Claude desktop app, then one small triangle per subagent of the current run and
+inside the Claude desktop app or Codex Desktop, then one small triangle per subagent of the current run and
 one `✱` per five, in the icon colors and ordered running → starting → waiting on a
 command → dormant → stale. `▸` is at work and `▹` is not, so the strip reads without
 color. A strip longer than 16 marks ends in `+`. The strip column is as wide as the widest
@@ -219,7 +212,7 @@ under the agent that started it: the session itself, or one of its subagents.
 
 From left to right:
 
-- **A heart for the connection to iTerm2.** A green `♥` while connected, which beats (flashes
+- **On the Mac, a heart for the connection to iTerm2.** A green `♥` while connected, which beats (flashes
   bright) each time agent-farm reads iTerm2's tabs: when iTerm2 announces a tab opening,
   closing or moving, and once a minute besides. A gray `♡` while iTerm2 is not running or
   agent-farm is connecting. A red `♡` when iTerm2 keeps turning the connection down, most
@@ -230,8 +223,8 @@ From left to right:
 - **The counts in words** (`6 sessions · 2 busy · 1 waiting · 3 agents running`), only with
   **Show status text in rows** on.
 - **Two red notes, only when something is wrong**: `it2 missing` when agent-farm has no way
-  to reach iTerm2 at all (the `o` key needs it), and `⚠ N` for warnings logged in the last
-  ten minutes.
+  to reach iTerm2 at all (the `o` key needs it), or on Linux `terminal focus unavailable` when `o`
+  cannot work there (on Wayland, say), and `⚠ N` for warnings logged in the last ten minutes.
 
 ### The detail pane
 
@@ -312,7 +305,7 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
 - **Ordering**: attention, activity, started or name.
 - **Report to agent-grange** (off; `g` turns it on and off from anywhere): shares the
   sessions you pick with your team through [agent-grange](https://github.com/djp3/agent-grange),
-  which runs on your Mac and passes them on to your teammates' boards. Three things go for
+  which runs on your computer and passes them on to your teammates' boards. Three things go for
   each session: its name, its state (busy, waiting, idle, shell, dead or unknown) and your
   GitHub login as its owner. Nothing from transcripts, no folders, no times. agent-farm
   sends the whole list whenever it changes and every 20 seconds besides. Turning reporting
@@ -332,10 +325,10 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
 
   The grange's port is `grange_port` in the settings file: 7788, agent-grange's default.
 
-**Monitor ▸ Reveal Settings File** shows the JSON file behind the panel (until you change a
-setting or drag the divider there is no file yet, and it opens the folder instead); the name
-column width lives only there, and so does the usage panel's width, which dragging the
-divider sets.
+The settings are kept in a JSON file ([where it is](#files-and-logs)). On the Mac, **Monitor ▸ Reveal
+Settings File** shows it; until you change a setting or drag the divider there is no file yet, and it
+opens the folder instead. The name column width lives only in that file, and so does the usage
+panel's width, which dragging the divider sets.
 
 ### The usage panel
 
@@ -405,7 +398,8 @@ or change a setting, then again as soon as a session or subagent has worked sinc
 fetch, at most once every five minutes. Nothing is fetched while both graphs are closed.
 While everyone is idle or waiting for you no request goes out and the header says paused,
 since the numbers cannot move. While extra spend is on, each fetch also asks for your credit
-balance, which has an endpoint of its own. macOS may ask you to allow the Keychain read.
+balance, which has an endpoint of its own. macOS may ask you to allow the Keychain read. On Linux the
+sign-in comes from the credentials file, the one place Claude Code keeps it there.
 
 The sign-in is used as is, never renewed, never written anywhere and never logged; when it
 has expired, the block says so until Claude Code renews it. The plan's name in the header and
@@ -482,16 +476,18 @@ are kept for this, in `grange-history.json` beside the settings file, and only f
 
 ## Files and logs
 
-| what | where |
-|------|-------|
-| settings | `~/Library/Application Support/agent-farm/settings.json` |
-| log | `~/Library/Logs/agent-farm/agent-farm.log` |
+| what | Mac | Linux |
+|------|-----|-------|
+| settings | `~/Library/Application Support/agent-farm/settings.json` | `~/.config/agent-farm/settings.json` |
+| log | `~/Library/Logs/agent-farm/agent-farm.log` | `~/.local/state/agent-farm/agent-farm.log` |
+
+On Linux `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` move them, if you set those.
 
 Errors stay in the log. On screen there is only the fleet line's `⚠ N` badge, and a short
-note when `o` fails. **Monitor ▸ Open Log Folder** opens the folder holding the log, which
-records failed focus attempts and why, unreadable registry files, malformed transcript rows
-and any crash. If the monitor inside the window ever stops, the window says so and
-**Monitor ▸ Restart Monitor** (⌘R) starts it again.
+note when `o` fails. **Open Log Folder** (in the Monitor menu on the Mac, at the top of the window on
+Linux) opens the folder holding the log, which records failed focus attempts and why, unreadable
+registry files, malformed transcript rows and any crash. If the monitor inside the window ever stops, the window says so and
+**Restart Monitor**, in the same place (⌘R on the Mac), starts it again.
 
 ## How it works
 
@@ -499,12 +495,15 @@ Claude Code keeps a registry entry per running session in `~/.claude/sessions`, 
 busy or idle state, and appends every turn to a transcript under `~/.claude/projects`;
 subagents get transcripts of their own next to their lead's. agent-farm tails those files
 once a second, checks their modification times once a minute for the expiring pane, looks at
-which shells each session's process is running, and draws the result.
+which shells each session's process is running, and draws what has changed. While nobody can see its
+window it draws nothing, as far as the desktop tells it so. On a Mac with about 1,800 processes it
+uses about 5% of one processor core.
 
-Which tab owns which terminal comes from iTerm2's Python API over one connection, made while
+On the Mac, which tab owns which terminal comes from iTerm2's Python API over one connection, made while
 iTerm2 is running (agent-farm never starts it): iTerm2 hands out one pass for it, through
 AppleScript, and then announces every tab that opens, closes or moves. agent-farm re-reads
-the tabs then and once a minute, and brings a tab forward over the same connection.
+the tabs then and once a minute, and brings a tab forward over the same connection. On Linux (X11)
+it asks the window manager which window belongs to the session's terminal.
 
 Codex hooks provide lifecycle signals. `UserPromptSubmit`, `PreModelRequest` and `PostToolUse`
 mark a turn busy; `PermissionRequest` marks it waiting; `Stop` and `Interrupt` mark it idle; and
@@ -514,14 +513,16 @@ request, the row stays waiting until Codex makes its next model request, the tur
 reported. After a resumed session, sharing stays suspended until a new event establishes a state.
 The documented app-server's `thread/read` resolves only the exact hook-observed session id to a
 title and working folder. Its runtime status is not used because a separate app-server can report
-`notLoaded` while Codex Desktop is active. The title remains the name used by the existing pattern
-selector and by agent-frolic to find a pull request. Pressing `o` brings the ChatGPT app forward (on
-Linux, on X11 only, and when it has a window open); the app-server does not expose a way for agent-farm to select one particular conversation. See the
+`notLoaded` while Codex Desktop is active. The title is the name your agent-grange patterns are matched
+against, and the one [agent-frolic](https://github.com/djp3/agent-frolic), a board of open pull
+requests, finds a pull request by. Pressing `o` brings the ChatGPT app forward (on Linux, on X11 only,
+and when it has a window open); the app-server does not expose a way for agent-farm to select one
+particular conversation. See the
 [Codex session sharing guide](docs/codex-session-sharing.md) for setup and event details.
 
 With reporting on, each snapshot's matching sessions go to agent-grange as one `PUT` to
 `http://127.0.0.1:7788/v1/farm`, with a body of `{"agents": [{"owner", "name", "state"}, …]}`.
-The request never leaves the Mac. agent-grange carries the list to the rest of the team.
+The request never leaves your computer. agent-grange carries the list to the rest of the team.
 
 The app is a Python program (Textual) running inside a native window; see
 [DEVELOPMENT.md](DEVELOPMENT.md) to run it from source, build the app or cut a release.
