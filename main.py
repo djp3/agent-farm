@@ -2229,7 +2229,7 @@ class AgentFarm(App):
             return
         try:
             pane = self.query_one("#expiring", ExpiringPane)
-        except NoMatches:          # another screen is up; the next scan catches up
+        except NoMatches:          # the app is shutting down
             return
         pane.set_entries(self.expiry.entries(), self.expiry.period_days)
         if pane.has_focus:
@@ -2396,7 +2396,7 @@ class AgentFarm(App):
         """Update the fleet line (used for the rendered summary and for terse error notes)."""
         try:
             fleet = self.query_one("#fleet", Static)
-        except NoMatches:          # app is shutting down, or another screen is up
+        except NoMatches:          # the app is shutting down
             return
         fleet.update(msg)
         if tooltip is not None:
@@ -2579,8 +2579,8 @@ class AgentFarm(App):
         instances = self.ordering.sort(instances)
         self.instances = instances
         self.last_snapshot_at = now
-        self._grange_tick()                         # before the tree: it pushes under the settings too
-        try:
+        self._grange_tick()
+        try:                       # the app looks in its main screen, whatever is on top (the settings)
             tree = self.query_one("#tree", AgentTree)
         except NoMatches:          # a snapshot landed after the screen was torn down
             return

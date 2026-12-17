@@ -147,8 +147,8 @@ def test_the_windows_word_is_not_taken_for_the_user_typing():
 
 
 def test_the_settings_rest_too_and_the_monitor_under_them_comes_back(monkeypatch):
-    """Their line on agent-grange moves with the clock. The list under them is drawn again once
-    they are closed, as it is when the window never went out of sight."""
+    """Their line on agent-grange moves with the clock. The list under them is brought up to date
+    as the window is seen again, before they are closed."""
     farm = [inst(1, "orchard")]
     done = drawn(monkeypatch)
 
@@ -167,14 +167,38 @@ def test_the_settings_rest_too_and_the_monitor_under_them_comes_back(monkeypatch
         assert done == []
         says(app, BACK)
         await pilot.pause()
-        assert "grange-status" in done
+        assert "grange-status" in done and len(rows(app)) == 2
         await pilot.press("escape")
-        for _ in range(30):
-            await pilot.pause(0.1)
-            if len(rows(app)) == 2:
-                break
+        await pilot.pause()
         assert len(rows(app)) == 2
     drive(steps, farm)
+
+
+def test_the_title_and_the_limits_carry_on_out_of_sight_with_the_settings_open(monkeypatch):
+    """The settings screen has no session list, but the app finds the one under it: a query on the
+    app goes to its main screen."""
+    farm = [inst(1, "orchard")]
+    titles = []
+    monkeypatch.setattr(HeadlessDriver, "write",
+                        lambda self, data: titles.append(data) if data.startswith("\x1b]0;") else None)
+    monkeypatch.setattr(main.AgentFarm, "fetch_limits", lambda self: None)
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.2)
+        says(app, GONE)
+        await pilot.pause()
+        assert isinstance(app.screen, main.SettingsScreen) and not app.in_sight
+        titles.clear()
+        app._limits_worked = False
+        farm[:] = [inst(1, "orchard", "busy")]           # a burst of work,
+        await pilot.pause(1.5)
+        farm[:] = [inst(1, "orchard")]                   # over before anyone looks
+        await pilot.pause(1.2)
+        assert titles == [main.title_sequence(f"{main.WINDOW_TITLE} {main.CHICKEN}"),
+                          main.title_sequence(main.WINDOW_TITLE)]
+        assert app._limits_worked                        # so the limits are fetched for it
+    drive(steps, farm, show_limits=True)
 
 
 def test_quitting_out_of_sight_leaves_no_title_behind(monkeypatch):
