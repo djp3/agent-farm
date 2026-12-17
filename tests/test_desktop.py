@@ -1,6 +1,7 @@
 """What differs between the Mac and Linux sits behind desktop.py: one Desktop and one SessionHost
 per platform, picked by current(), and no other module looks at the platform itself."""
 import ast
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 import desktop
 import linux_desktop
 import mac_desktop
+from helpers import Debounce
 
 ROOT = Path(__file__).resolve().parent.parent
 PLATFORM_MODULES = {"desktop.py", "mac_desktop.py", "linux_desktop.py"}
@@ -62,6 +64,47 @@ def test_the_packaged_app_loads_the_collector_and_keeps_its_files_where_the_plat
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT, env=env)
     assert done.returncode == 0, done.stderr
     assert done.stdout.splitlines() == [str(tmp_path / logs), str(tmp_path / data)]
+
+
+class _Plain(linux_desktop.LinuxDesktop):
+    """A platform with no quick way to the process table, or one that does not work."""
+    def __init__(self, read=lambda: None):
+        self._read = read
+
+    def read_process_table(self):
+        return self._read()
+
+
+def _through_psutil(monkeypatch):
+    class P:
+        def __init__(self, **info):
+            self.info = info
+    asked = []
+    monkeypatch.setattr(desktop.psutil, "process_iter", lambda attrs: asked.append(attrs) or [
+        P(pid=1, ppid=0, name="init"), P(pid=7, ppid=1, name=None)])          # 7's name was refused
+    return asked, [desktop.Proc(1, 0, "init", None), desktop.Proc(7, 1, "", None)]
+
+
+def test_a_platform_without_a_quick_way_to_the_process_table_reads_it_through_psutil(monkeypatch):
+    asked, table = _through_psutil(monkeypatch)
+    monkeypatch.setattr(desktop.log, "warning", lambda *a: pytest.fail("nothing is wrong"))
+    assert _Plain().process_table() == table
+    assert asked == [["pid", "ppid", "name"]]
+
+
+@pytest.mark.parametrize("read", [
+    lambda: (_ for _ in ()).throw(OSError(1, "Operation not permitted")),
+    lambda: [],
+    lambda: [desktop.Proc(os.getpid(), os.getppid() + 1, "python", "")],      # not our parent: misread
+])
+def test_a_quick_way_that_fails_gives_way_to_psutil_and_is_said_once(monkeypatch, read):
+    _, table = _through_psutil(monkeypatch)
+    said = []
+    monkeypatch.setattr(desktop.log, "warning", lambda message, *args: said.append(message))
+    monkeypatch.setattr(desktop, "_debounce", Debounce(every_s=3600))
+    for _ in range(3):
+        assert _Plain(read).process_table() == table
+    assert len(said) == 1
 
 
 def test_a_platform_without_a_desktop_is_said_so_not_taken_for_another(monkeypatch):

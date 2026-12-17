@@ -14,11 +14,14 @@ present, so it is used only when xcode-select confirms they are.
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import errno
 import hashlib
 import logging
 import os
 import pwd
 import re
+import struct
 import subprocess
 import threading
 import time
@@ -26,13 +29,8 @@ import unicodedata
 from pathlib import Path
 from typing import Optional
 
-from desktop import Desktop, FocusSupport, Heart, SessionHost
+from desktop import Desktop, FocusSupport, Heart, Proc, SessionHost
 from helpers import Debounce, fmt_age
-
-try:
-    import psutil
-except ImportError:  # pragma: no cover
-    psutil = None
 
 try:
     import iterm2
@@ -86,6 +84,59 @@ def find_git() -> str:
     if _run_quiet([XCODE_SELECT, "-p"]) and os.access(APPLE_GIT, os.X_OK):
         return APPLE_GIT
     return ""
+
+
+# ---- the process table ----------------------------------------------------- #
+# psutil makes several calls for each process, and the kernel walks its whole process list to
+# answer each one: with 1,700 processes that was 80 ms of CPU a second, most of what the app
+# used. KERN_PROC_ALL hands over every process in one call, terminals included, in under 1 ms.
+CTL_KERN, KERN_PROC, KERN_PROC_ALL = 1, 14, 0          # <sys/sysctl.h>
+NO_DEVICE = -1                                         # NODEV, of a process without a terminal
+# One struct kinfo_proc, the same 648 bytes on Apple silicon and Intel: p_pid at 40, p_comm at
+# 243, e_ppid at 560 and e_tdev at 572.
+KINFO_PROC = struct.Struct("=40x i 199x 17s 300x i 8x i 72x")
+_libc = ctypes.CDLL(None, use_errno=True)
+
+
+def _kinfo_procs() -> bytes:
+    """The kernel's process table: one struct kinfo_proc after another."""
+    mib = (ctypes.c_int * 3)(CTL_KERN, KERN_PROC, KERN_PROC_ALL)
+    size = ctypes.c_size_t()
+    for _ in range(5):
+        if _libc.sysctl(mib, 3, None, ctypes.byref(size), None, ctypes.c_size_t(0)):
+            break
+        size.value += size.value // 8                  # room for what starts before the next call
+        table = ctypes.create_string_buffer(size.value)
+        if not _libc.sysctl(mib, 3, table, ctypes.byref(size), None, ctypes.c_size_t(0)):
+            return table.raw[:size.value]
+        if ctypes.get_errno() != errno.ENOMEM:         # ENOMEM: more started than there was room for
+            break
+    code = ctypes.get_errno()
+    raise OSError(code, f"sysctl KERN_PROC_ALL: {os.strerror(code)}")
+
+
+def _tty_path(device: int) -> str | None:
+    """The terminal a process's device number stands for, or "" for none. A pty is named after
+    its minor number, which the device file confirms; None, for ps to answer, when it does not.
+    (devname(3) knows them all, but takes half a millisecond over each.)"""
+    if device == NO_DEVICE:
+        return ""
+    path = f"/dev/ttys{os.minor(device):03d}"
+    try:
+        return path if os.stat(path).st_rdev == device else None
+    except OSError:
+        return None
+
+
+def read_process_table() -> list[Proc]:
+    """Every process, from one call."""
+    ttys: dict[int, str | None] = {}
+    procs = []
+    for pid, comm, ppid, device in KINFO_PROC.iter_unpack(_kinfo_procs()):
+        if device not in ttys:
+            ttys[device] = _tty_path(device)
+        procs.append(Proc(pid, ppid, comm.split(b"\0", 1)[0].decode("utf-8", "replace"), ttys[device]))
+    return procs
 
 
 def keychain_service() -> str:
@@ -153,9 +204,7 @@ ITERM_FOCUS_S = 3.0
 def iterm_running() -> bool:
     """Whether iTerm2 is running, from the process table: asking it through AppleScript would
     itself start an app, and a `tell` would start iTerm2."""
-    if psutil is None:
-        return False
-    return any(p.info["name"] == "iTerm2" for p in psutil.process_iter(["name"]))
+    return any(p.name == "iTerm2" for p in MacDesktop().process_table())
 
 
 class ITerm2Map:
@@ -603,6 +652,9 @@ class MacDesktop(Desktop):
 
     def read_sign_in(self) -> tuple[str | None, str]:
         return read_keychain(keychain_service(), keychain_account())
+
+    def read_process_table(self) -> list[Proc]:
+        return read_process_table()
 
     def session_host(self) -> SessionHost:
         return ITermHost()

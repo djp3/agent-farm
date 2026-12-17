@@ -31,6 +31,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import groupby
+from weakref import WeakKeyDictionary
 
 from rich.cells import cell_len
 from rich.style import Style
@@ -373,6 +374,22 @@ def is_shell_key(key) -> bool:
     return isinstance(key, str) and key.rsplit("/", 1)[-1].startswith("s:")
 
 
+def _looks(text: Text) -> tuple:
+    """All that says how a text is drawn. (Text's own == leaves out its base style.)"""
+    return text.plain, tuple(text.spans), text.style, text.justify, text.overflow, text.no_wrap
+
+
+class StillText(Static):
+    """A text that is drawn again only when it says something else. Every one here is made afresh
+    each second or so, mostly with the same words, and to Textual any update is a change: it
+    styles every row of the widget again, lays out the screen and sends all of it."""
+    def update(self, content="", *, layout: bool = True) -> None:
+        was = self.content
+        if isinstance(content, Text) and isinstance(was, Text) and _looks(content) == _looks(was):
+            return
+        super().update(content, layout=layout)
+
+
 class AgentTree(Tree):
     """One icon per row, in the row's state color. Agents get triangles, filled ▶ / ▼ when
     the row has children to fold and hollow ▷ when it has none; a shell, which never has
@@ -389,6 +406,17 @@ class AgentTree(Tree):
         super().__init__(*args, **kwargs)
         self.look_lookup = look_lookup or (lambda key: None)
         self.auto_expand = False           # selecting (a click on the name) never folds
+        self._shown: WeakKeyDictionary[TreeNode, tuple] = WeakKeyDictionary()     # row -> how it was last drawn
+
+    def show_row(self, node: TreeNode, label: Text, folds: bool) -> None:
+        """Give a row its label and whether it folds, and draw it again only if it looks any
+        different for that: nearly all rows are as they were a second ago. Its icon counts too,
+        whose color is the state's (render_label) and not in the label."""
+        looks = (_looks(label), self.look_lookup(node.data), folds)
+        if self._shown.get(node) != looks:
+            self._shown[node] = looks
+            node.allow_expand = folds
+            node.set_label(label)
 
     def render_label(self, node: TreeNode, base_style: Style, style: Style) -> Text:
         label = node._label.copy()
@@ -704,7 +732,7 @@ def detail_text(obj, now: float) -> Text:
         if v in (None, "", 0, 0.0):
             return
         out.append(f"{k:<10}", style="bold dim")
-        out.append(f"{v}\n", style=style)
+        out.append(f"{clean_text(v)}\n", style=style)    # a folder is kept as it is named, for git to find
 
     if isinstance(obj, Instance):
         i = obj
@@ -1684,7 +1712,7 @@ class SettingsScreen(Screen):
                 gh = getattr(self.app, "_gh_login", "")
                 yield Input(value=self.settings.grange_owner, max_length=39, id="grange-owner",
                             placeholder=f"{gh}, from gh" if gh else "your GitHub login")
-            yield Static("", id="grange-status")
+            yield StillText("", id="grange-status")
             yield Static(f"Only each session's name and state leave {desktop.current().this_machine}, "
                          "with your login as their owner. "
                          "A session is sent when its name matches a pattern that is on; a pattern matches "
@@ -1705,6 +1733,8 @@ class SettingsScreen(Screen):
 
     def _show_grange_status(self) -> None:
         """How reporting is going, or why the login typed wasn't saved until it is changed."""
+        if not getattr(self.app, "in_sight", True):
+            return
         try:
             line = self.query_one("#grange-status", Static)
         except NoMatches:                      # closing: esc left the login field mid-edit
@@ -1870,6 +1900,14 @@ class Divider(Widget):
             self.post_message(self.Dragged(self._last_x, done=True))
 
 
+# What the app's own window presses when nobody can see it any more (minimized, hidden, wholly
+# behind others, on another desktop, on a screen that is off) and when it can be seen again:
+# tellSight in the Mac's AppDelegate.swift, tell_sight in linux/agent_farm.py. Keys, because keys
+# are what a terminal can send a program, and these two because no keyboard has them. Any other
+# terminal, iTerm2 say, sends neither, and there the monitor always draws.
+OUT_OF_SIGHT, IN_SIGHT = "f34", "f35"
+
+
 class AgentFarm(App):
     TITLE = "agent-farm"        # names exported screenshots (SVG title, file name); the window title is title_for's
     CSS = """
@@ -1960,6 +1998,7 @@ class AgentFarm(App):
         self._detail_shows: object = None            # what the detail pane is about, kept scrolled
         self.last_snapshot_at = 0.0
         self.instances: list[Instance] = []
+        self.in_sight = True                        # can anyone see the window, as far as it has said (see)
         logging.getLogger("agent_farm").addHandler(errors)
         log.info("monitor starting (pid %s)", os.getpid())
 
@@ -1973,7 +2012,7 @@ class AgentFarm(App):
     def compose(self) -> ComposeResult:
         with Horizontal(id="body"):
             with Vertical(id="left"):                   # the tree, what expires, the selected row
-                yield Static(Text("starting…", style="dim"), id="fleet")
+                yield StillText(Text("starting…", style="dim"), id="fleet")
                 tree: Tree = AgentTree("Agent sessions", id="tree", look_lookup=self._look_for_key)
                 tree.show_root = False
                 tree.guide_depth = GUIDE_DEPTH
@@ -1982,20 +2021,20 @@ class AgentFarm(App):
                 expiring.styles.height = BOTTOM_ROWS
                 yield expiring
                 with WheelScroll(id="detail"):          # text longer than the pane scrolls
-                    yield Static("", id="detail-body")
+                    yield StillText("", id="detail-body")
             yield Divider(id="divider")
             with Vertical(id="usage"):                  # the two charts stay put; the usage graph scrolls below
                 with Vertical(id="charts"):
-                    farm = Static("", id="farm")
+                    farm = StillText("", id="farm")
                     farm.styles.height = FARM_ROWS      # a fixed height: the graphs below never jump
                     yield farm
-                    band = Static("", id="grange-chart", classes="hidden")
+                    band = StillText("", id="grange-chart", classes="hidden")
                     band.styles.height = GRANGE_ROWS
                     band.tooltip = GRANGE_TIP
                     yield band
-                    yield Static("", id="projects")
+                    yield StillText("", id="projects")
                 with WheelScroll(id="usage-scroll"):
-                    yield Static("", id="usage-body")
+                    yield StillText("", id="usage-body")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -2098,6 +2137,35 @@ class AgentFarm(App):
         detail.styles.height = detail_h                # a style set to what it is already is no refresh
         charts.styles.height = top if top is not None else "auto"
 
+    # ---- out of sight -----------------------------------------------------
+    async def on_event(self, event: events.Event) -> None:
+        """The window's word on whether it can be seen stops here: to Textual it would be a key
+        the user pressed, for whatever has the focus. Any other key, or a click, comes from
+        someone who sees the window, whatever it said last."""
+        if isinstance(event, events.Key) and event.key in (OUT_OF_SIGHT, IN_SIGHT):
+            self.see(event.key == IN_SIGHT)
+            return
+        if isinstance(event, (events.Key, events.MouseDown)):
+            self.see(True)
+        await super().on_event(event)
+
+    def see(self, in_sight: bool) -> None:
+        """The window can be seen, or no longer can. Out of sight nothing is drawn, which is over
+        half of the work a monitor left open does. The sessions, the usage and the limits are
+        read as ever, agent-grange is told, and the title, which the Dock and the window lists
+        show, is kept up. Back in sight it is all drawn at once."""
+        if in_sight == self.in_sight:
+            return
+        self.in_sight = in_sight
+        if not in_sight:
+            return
+        if self.last_snapshot_at:
+            self.apply_snapshot(list(self.instances))
+        self.render_usage()
+        self.render_expiring()
+        if isinstance(self.screen, SettingsScreen):
+            self.screen._show_grange_status()
+
     # ---- data -------------------------------------------------------------
     def _on_ui(self, fn, *args, **kwargs) -> None:
         """Run fn on the UI thread from a worker. A worker that finishes after q finds the
@@ -2157,9 +2225,11 @@ class AgentFarm(App):
         self._on_ui(self.render_expiring)
 
     def render_expiring(self) -> None:
+        if not self.in_sight:      # see() draws what is missed here, and in the others below
+            return
         try:
             pane = self.query_one("#expiring", ExpiringPane)
-        except NoMatches:          # another screen is up; the next scan catches up
+        except NoMatches:          # the app is shutting down
             return
         pane.set_entries(self.expiry.entries(), self.expiry.period_days)
         if pane.has_focus:
@@ -2233,6 +2303,8 @@ class AgentFarm(App):
         self.call_after_refresh(self._apply_detail_visibility)     # redraws the text once laid out
 
     def render_usage(self) -> None:
+        if not self.in_sight:
+            return
         try:
             usage = self.query_one("#usage")
             body = self.query_one("#usage-body", Static)
@@ -2253,6 +2325,8 @@ class AgentFarm(App):
     def render_farm(self) -> None:
         """The agents-at-work chart. Also on a timer: the current hour fills in and the
         hours shift along even when no transcript changes."""
+        if not self.in_sight:
+            return
         try:
             usage = self.query_one("#usage")
             farm = self.query_one("#farm", Static)
@@ -2269,6 +2343,8 @@ class AgentFarm(App):
     def render_grange(self) -> None:
         """The reports-to-agent-grange band under agents at work, on the same hours; shown only
         while reporting is on and something was reported in them."""
+        if not self.in_sight:
+            return
         try:
             band = self.query_one("#grange-chart", Static)
         except NoMatches:
@@ -2320,7 +2396,7 @@ class AgentFarm(App):
         """Update the fleet line (used for the rendered summary and for terse error notes)."""
         try:
             fleet = self.query_one("#fleet", Static)
-        except NoMatches:          # app is shutting down, or another screen is up
+        except NoMatches:          # the app is shutting down
             return
         fleet.update(msg)
         if tooltip is not None:
@@ -2347,7 +2423,7 @@ class AgentFarm(App):
     def _ikey(inst: Instance) -> str:
         return f"i:{inst.pid}"          # pid, not session id: a stale registry entry can share one
 
-    def _upsert_instance(self, tree: Tree, inst: Instance, now: float, width: int,
+    def _upsert_instance(self, tree: AgentTree, inst: Instance, now: float, width: int,
                          seen: set[str], expanded: dict[str, bool] | None = None) -> TreeNode:
         """Add or refresh one head-agent row and everything under it, in a fixed order: its
         own shells, its current-run subagents (each with its shells), the archive last. A
@@ -2361,15 +2437,13 @@ class AgentFarm(App):
         label = instance_label(inst, now, self.settings.show_status_text, self._name_width(0),
                                self._strip_width)
         label.truncate(width, overflow="ellipsis")
-        if node is None:
-            node = tree.root.add(label, data=key, expand=expanded.get(key, True))
-            self.nodes[key] = node
-        else:
-            node.set_label(label)
         current = [a for a in inst.agents if not a.archived]
         archived = [a for a in inst.agents if a.archived]
         own = shell_rows(inst.own_shells, now)
-        node.allow_expand = bool(current or archived or own)
+        if node is None:
+            node = tree.root.add(label, data=key, expand=expanded.get(key, True))
+            self.nodes[key] = node
+        tree.show_row(node, label, folds=bool(current or archived or own))
         gkey = f"{key}/archived"
         group = self.nodes.get(gkey)
         if group is not None and group.parent is not node:
@@ -2396,7 +2470,7 @@ class AgentFarm(App):
             if snode is None:
                 self.nodes[skey] = parent.add_leaf(slabel, data=skey, before=before)
             else:
-                snode.set_label(slabel)
+                tree.show_row(snode, slabel, folds=False)
 
         def upsert_agent(a: Agent, parent: TreeNode, depth: int, before: TreeNode | None = None) -> None:
             akey = f"{key}/a:{a.agent_id}"
@@ -2411,10 +2485,9 @@ class AgentFarm(App):
                                    allow_expand=bool(rows))
                 self.nodes[akey] = anode
             else:
-                anode.set_label(alabel)
                 if rows and not anode.allow_expand:
                     anode.expand()               # its first shell: show it, even if folded before
-                anode.allow_expand = bool(rows)
+                tree.show_row(anode, alabel, folds=bool(rows))
             for sh in rows:
                 upsert_shell(sh, anode, akey, depth + 1)
 
@@ -2436,13 +2509,13 @@ class AgentFarm(App):
                    if stopped == len(archived) else "earlier runs, or stopped over a day ago")
             glabel.append(f"{why} · logs only", style=_styled("italic", dark.summary))
             glabel.truncate(width - tree.guide_depth, overflow="ellipsis")
+            seen.add(gkey)
+            self.objects[gkey] = ArchiveGroup(inst, archived)
             if group is None:
                 group = node.add(glabel, data=gkey, expand=expanded.get(gkey, False))
                 self.nodes[gkey] = group
             else:
-                group.set_label(glabel)
-            seen.add(gkey)
-            self.objects[gkey] = ArchiveGroup(inst, archived)
+                tree.show_row(group, glabel, folds=True)
             for a in archived:
                 upsert_agent(a, group, 2)
         # (a group with nothing left in it, and rows that ended, go in the stale-key sweep)
@@ -2464,7 +2537,7 @@ class AgentFarm(App):
                 node.expand()
                 log.info("auto-expanded %s: subagent update from %s", inst.name or inst.pid, ", ".join(changed))
 
-    def _rebuild_tree(self, tree: Tree, instances: list[Instance], now: float, width: int) -> None:
+    def _rebuild_tree(self, tree: AgentTree, instances: list[Instance], now: float, width: int) -> None:
         """Re-create the rows in `instances` order, keeping the cursor on the same
         instance and each row's fold state. Only called when the order changed."""
         cursor_key = tree.cursor_node.data if tree.cursor_node is not None else None
@@ -2500,15 +2573,24 @@ class AgentFarm(App):
         log.debug("tree rebuilt for ordering %s", self.ordering.name)
 
     def apply_snapshot(self, instances: list[Instance]) -> None:
+        """Take in a fresh list of sessions, about once a second. Only the drawing waits while
+        nobody can see the window (see)."""
         now = time.time()
         instances = self.ordering.sort(instances)
         self.instances = instances
         self.last_snapshot_at = now
-        self._grange_tick()                         # before the tree: it pushes under the settings too
-        try:
-            tree = self.query_one("#tree", Tree)
+        self._grange_tick()
+        try:                       # the app looks in its main screen, whatever is on top (the settings)
+            tree = self.query_one("#tree", AgentTree)
         except NoMatches:          # a snapshot landed after the screen was torn down
             return
+        if self.in_sight:
+            self._draw_sessions(tree, instances, now)
+        self._set_window_title(window_title(instances))
+        self._limits_on_snapshot(instances)
+
+    def _draw_sessions(self, tree: AgentTree, instances: list[Instance], now: float) -> None:
+        """The session list, the fleet line above it and the detail pane under it."""
         self._apply_detail_visibility()
         width = max(30, tree.size.width - 4)        # labels are clipped to fit, no h-scroll
         self._strip_width = strip_column_width(instances)
@@ -2553,8 +2635,6 @@ class AgentFarm(App):
             fleet_tooltip(instances, self.ordering, recent, focus.words, heart.words if heart else "",
                           self.grange_words() if self.settings.grange_report else "",
                           desktop.current().log_folder_hint))
-        self._set_window_title(window_title(instances))
-        self._limits_on_snapshot(instances)
         self._refresh_detail()
 
     # ---- detail pane ------------------------------------------------------

@@ -24,7 +24,7 @@ from pathlib import Path
 
 import psutil
 
-from desktop import Desktop, FocusSupport, SessionHost
+from desktop import Desktop, FocusSupport, Proc, SessionHost
 
 log = logging.getLogger("agent_farm.linux")
 
@@ -74,6 +74,50 @@ def find_git() -> str:
 def find_codex() -> str:
     """The codex inside the ChatGPT app, else one installed for the whole system, else ''."""
     return next((codex for codex in CODEX_CANDIDATES if _installed(codex)), "")
+
+
+# ---- the process table ----------------------------------------------------- #
+# /proc/<pid>/stat has a process's name, parent and terminal in one small file, which psutil
+# reads several times over for each process. Reading it once takes a seventh of the CPU, and
+# saves starting ps for the terminals.
+PROC = "/proc"
+PTY_MAJOR = 136                      # /dev/pts/N is device 136,N
+
+
+def _tty_path(device: int) -> str | None:
+    """The terminal a process's device number stands for, or "" for none. /dev/pts/N is named
+    after its minor number, which the device file confirms; None, for ps to answer, for another
+    kind (a console) or one that is not there."""
+    if not device:
+        return ""
+    path = f"/dev/pts/{os.minor(device)}"
+    try:
+        return path if os.major(device) == PTY_MAJOR and os.stat(path).st_rdev == device else None
+    except OSError:
+        return None
+
+
+def read_process_table() -> list[Proc]:
+    """Every process, from one read of one file each."""
+    ttys: dict[int, str | None] = {}
+    procs = []
+    for pid in filter(str.isdigit, os.listdir(PROC)):
+        try:
+            fd = os.open(f"{PROC}/{pid}/stat", os.O_RDONLY)
+            try:
+                stat = os.read(fd, 4096)
+            finally:
+                os.close(fd)
+        except OSError:              # it ended since the listing, or is hidden from us
+            continue
+        # "pid (name) state ppid pgrp session tty ...", where the name may hold spaces and brackets
+        before, _, after = stat.rpartition(b")")
+        _state, ppid, _pgrp, _session, device = after.split(None, 5)[:5]
+        device = int(device)
+        if device not in ttys:
+            ttys[device] = _tty_path(device)
+        procs.append(Proc(int(pid), int(ppid), before.partition(b"(")[2].decode("utf-8", "replace"), ttys[device]))
+    return procs
 
 
 def focus_available() -> tuple[bool, str]:
@@ -361,6 +405,9 @@ class LinuxDesktop(Desktop):
 
     def codex_executable(self) -> str:
         return find_codex()
+
+    def read_process_table(self) -> list[Proc]:
+        return read_process_table()
 
     def session_host(self) -> SessionHost:
         return X11Host()

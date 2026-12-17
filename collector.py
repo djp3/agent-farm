@@ -31,7 +31,7 @@ from datetime import datetime
 from pathlib import Path
 
 from apppaths import log_dir
-from typing import Optional
+from typing import Optional, Sequence
 
 import desktop
 from helpers import Debounce as _Debounce
@@ -659,11 +659,15 @@ class Collector:
         return None
 
     @staticmethod
-    def _ttys_for(pids: list[int]) -> dict[int, str]:
-        """pid -> /dev/ttysNNN via one `ps` call. (psutil caches the tty table at first
-        use, so terminals opened after the monitor started would come back empty.)"""
+    def _ttys_for(pids: list[int], procs: Sequence[desktop.Proc] = ()) -> dict[int, str]:
+        """pid -> /dev/ttysNNN, from the process table where it says, and for the rest via
+        one `ps` call. (psutil caches the tty table at first use, so terminals opened
+        after the monitor started would come back empty.)"""
+        told = {p.pid: p.tty for p in procs if p.tty is not None}
+        m = {pid: told[pid] for pid in pids if told.get(pid)}
+        pids = [pid for pid in pids if pid not in told]
         if not pids:
-            return {}
+            return m
         try:
             out = subprocess.run(
                 [PS, "-o", "pid=,tty=", "-p", ",".join(str(p) for p in pids)],
@@ -672,8 +676,7 @@ class Collector:
         except Exception as e:
             if _debounce.ok("ps-tty"):
                 log.warning("ps tty lookup failed: %r", e)
-            return {}
-        m: dict[int, str] = {}
+            return m
         for line in out.splitlines():
             parts = line.split()
             if len(parts) >= 2 and parts[0].isdigit() and parts[1] not in ("?", "??", "-"):
@@ -808,7 +811,7 @@ class Collector:
             instances[inst.pid] = inst
 
         live = [i.pid for i in instances.values() if i.alive]
-        ttys = self._ttys_for(live)
+        ttys = self._ttys_for(live, procs)
         shells = self._shells_under(procs, set(live))
         for inst in instances.values():
             try:
@@ -841,63 +844,56 @@ class Collector:
         return self.host.focus(inst, label)
 
     @staticmethod
-    def _process_table() -> list:
-        """Every process with its pid, parent and name, read once per tick for the two
-        lookups below. A failure costs only what they add, never the registered sessions."""
-        if psutil is None:
-            return []
+    def _process_table() -> list[desktop.Proc]:
+        """Every process with its pid, parent and name, read once per tick for the terminals
+        and the two lookups below. A failure costs only what they add, never the registered
+        sessions."""
         try:
-            return list(psutil.process_iter(["pid", "ppid", "name"]))
+            return desktop.current().process_table()
         except Exception as e:
             if _debounce.ok("psutil-scan"):
                 log.warning("process scan failed: %r", e)
             return []
 
     @staticmethod
-    def _unregistered(known: set[int], procs: Optional[list] = None) -> list[Instance]:
+    def _unregistered(known: set[int], procs: Sequence[desktop.Proc]) -> list[Instance]:
         """`claude` processes with no registry entry. Only the name is read for every
         process; command line and cwd are read per claude process, each under its own
         guard, because macOS refuses the command line of some system processes with a
         plain PermissionError that psutil does not translate."""
-        if procs is None:
-            procs = Collector._process_table()
         found: list[Instance] = []
-        try:
-            for p in procs:
-                if p.info["name"] != "claude" or p.info["pid"] in known:
-                    continue
-                try:
-                    cmd = p.cmdline() or []
-                    inst = Instance(pid=p.info["pid"], kind="unregistered",
-                                    started_at=p.create_time(), cwd=p.cwd() or "")
-                    if "-n" in cmd and cmd.index("-n") + 1 < len(cmd):
-                        inst.name = cmd[cmd.index("-n") + 1]
-                    found.append(inst)
-                except Exception:                # gone, unreadable, odd argv: skip this one
-                    continue
-        except Exception as e:
-            if _debounce.ok("psutil-scan"):
-                log.warning("process scan failed: %r", e)
+        for p in procs:
+            if p.name != "claude" or p.pid in known:
+                continue
+            try:
+                proc = psutil.Process(p.pid)
+                cmd = proc.cmdline() or []
+                inst = Instance(pid=p.pid, kind="unregistered",
+                                started_at=proc.create_time(), cwd=proc.cwd() or "")
+                if "-n" in cmd and cmd.index("-n") + 1 < len(cmd):
+                    inst.name = clean_text(cmd[cmd.index("-n") + 1])
+                found.append(inst)
+            except Exception:                # gone, unreadable, odd argv: skip this one
+                continue
         return found
 
     @staticmethod
-    def _shells_under(procs: list, heads: set[int]) -> dict[int, list[Shell]]:
+    def _shells_under(procs: Sequence[desktop.Proc], heads: set[int]) -> dict[int, list[Shell]]:
         """The command shells each head process is running, by its pid. Only children of a
         live head are looked at; only their argv and start time are read, never logged."""
         found: dict[int, list[Shell]] = {}
         for p in procs:
-            info = getattr(p, "info", None) or {}
-            parent = info.get("ppid")
-            if parent not in heads:
+            if p.ppid not in heads:
                 continue
             try:
-                argv = p.cmdline() or []
+                proc = psutil.Process(p.pid)
+                argv = proc.cmdline() or []
                 if not any(SHELL_MARK in a for a in argv):
                     continue
-                shell = Shell(pid=info["pid"], started=p.create_time(), command=_shell_command(argv[-1]))
+                shell = Shell(pid=p.pid, started=proc.create_time(), command=_shell_command(argv[-1]))
             except Exception:                    # gone or unreadable: it will show next tick
                 continue
-            found.setdefault(parent, []).append(shell)
+            found.setdefault(p.ppid, []).append(shell)
         return found
 
     @staticmethod

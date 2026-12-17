@@ -14,6 +14,7 @@ APP_ID = "net.djp3.agent-farm"
 try:
     import gi
 
+    gi.require_version("Gdk", "3.0")
     gi.require_version("Gtk", "3.0")
     gi.require_version("Vte", "2.91")
     from gi.repository import GLib
@@ -21,7 +22,7 @@ try:
     # Before Gtk loads: on X11 the window's WM_CLASS is made from the program name, which is
     # otherwise this script's file name.
     GLib.set_prgname(APP_ID)
-    from gi.repository import Gio, Gtk, Vte
+    from gi.repository import Gdk, Gio, Gtk, Vte
 except (ImportError, ValueError) as exc:
     print(
         "GTK/VTE dependencies are missing. Install python3-gi, gir1.2-gtk-3.0, "
@@ -34,6 +35,10 @@ except (ImportError, ValueError) as exc:
 CORE_PATH = "/usr/lib/agent-farm/core/agent-farm-core"
 VERSION_PATH = "/usr/lib/agent-farm/VERSION"
 KILL_AFTER_S = 5        # what a monitor asked to stop gets, as supervisor.py gives it
+# F34 and F35, which no keyboard has, as a terminal sends them: nobody can see the window, and it
+# can be seen again (main.OUT_OF_SIGHT, main.IN_SIGHT). The monitor draws nothing in between.
+OUT_OF_SIGHT, IN_SIGHT = b"\x1b[57397u", b"\x1b[57398u"
+LOOK_S = 5              # how often the window asks to be painted, to find out whether it still is (look)
 
 
 def _read_version() -> str:
@@ -84,7 +89,57 @@ def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
     window._agent_farm_pid = None
     window._agent_farm_exit_code = 0
 
+    listening = False       # the monitor is up and reads its keys: while it has a title set
+    told = True             # what it was last told of the window; it starts out taking it to be seen
+    minimized = False
+    painted = None          # whether the window was since the last look; None before it ever was
+    shown = True            # what the last look made of that
+
+    def tell_sight() -> None:
+        """Tell the monitor when nobody can see its window, and when it can be seen again. It
+        draws nothing in between, and goes on reading the sessions. (The Mac's window does so
+        too: tellSight.)"""
+        nonlocal told
+        seen = shown and not minimized
+        if listening and seen != told:
+            told = seen
+            terminal.feed_child(IN_SIGHT if seen else OUT_OF_SIGHT)
+
+    def title_changed(_terminal) -> None:
+        nonlocal listening
+        listening = bool(terminal.get_window_title())
+        tell_sight()        # one started while its window was out of sight is told so now
+
+    def look() -> bool:
+        """GTK 3 has no word for a window wholly behind others or on another workspace. But a
+        desktop does not have such a window painted (on Wayland; on X11 it depends on the
+        desktop). So it asks to be painted, and by the next look it was, or it cannot be seen.
+        What it asked for stays asked: it is painted the moment it comes back (after_paint). One
+        that was never painted at all says nothing, and is taken to be seen: a monitor that rests
+        while someone looks at it is worse than one that never does."""
+        nonlocal painted, shown
+        if painted is not None:
+            shown, painted = painted, False
+        terminal.queue_draw()
+        tell_sight()
+        return GLib.SOURCE_CONTINUE
+
+    def after_paint(_clock) -> None:
+        nonlocal painted, shown
+        painted = True
+        if not shown:
+            shown = True
+            tell_sight()
+
+    def state_changed(_window, event) -> bool:
+        nonlocal minimized
+        minimized = bool(event.new_window_state & Gdk.WindowState.ICONIFIED)
+        tell_sight()
+        return False
+
     def spawn() -> None:
+        nonlocal listening, told
+        listening, told = False, True
         if not os.path.isabs(core_path) or not os.path.isfile(core_path) or not os.access(core_path, os.X_OK):
             message = f"Core executable is missing or not executable: {core_path}"
             status.set_text(message)
@@ -121,7 +176,13 @@ def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
         status.set_text("Monitor running")
 
     def child_exited(_terminal, status_code) -> None:
+        nonlocal listening
         window._agent_farm_pid = None
+        listening = False
+        # One that crashed leaves its title up, and the same title set by the next would be no
+        # change to be told of. Now, not as the next one starts: out of sight VTE reads what it is
+        # sent in batches, and a title taken away and set again in one batch is no change either.
+        terminal.feed(b"\x1b]0;\x07")
         try:
             exit_code = os.waitstatus_to_exitcode(status_code)
         except ValueError:
@@ -167,6 +228,10 @@ def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
 
     restart.connect("clicked", lambda *_: stop_child(restart=True) if window._agent_farm_pid else spawn())
     terminal.connect("child-exited", child_exited)
+    terminal.connect("window-title-changed", title_changed)
+    window.connect("window-state-event", state_changed)
+    window.connect("realize", lambda _window: window.get_frame_clock().connect("after-paint", after_paint))
+    GLib.timeout_add_seconds(LOOK_S, look)
 
     def on_delete(_window, _event):
         if window._agent_farm_pid is not None:

@@ -14,9 +14,9 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 | `main.py` | the Textual app: tree, detail pane, expiring pane, fleet line, usage panel, settings screen |
 | `collector.py` | the passive data layer: registry, transcripts, subagents, the shells under each session, and git; which tab or window holds a session comes from the platform's session host; `python collector.py` prints a one-shot dump |
 | `codex_sessions.py`, `codex_status_hook.py` | metadata-only Codex lifecycle hook recorder and the app-server client that resolves exact observed session IDs to titles and working folders; never requests turns or transcript items. Shared by every platform: which `codex` to run comes from `desktop.py`, and where the events are kept from `apppaths.codex_events_file()` |
-| `desktop.py` | the platform interface: `Desktop` (where the packaged app keeps its files, which git, where Claude Code keeps its sign-in, the window's wording) and `SessionHost` (what sessions run in, and bringing one forward); `current()` picks this computer's. See [Platforms](#platforms) |
-| `mac_desktop.py` | the Mac's side: the iTerm2 tab map over one Python API connection that follows iTerm2's layout announcements (`it2` only as a focus fallback), the Claude app, the Keychain, `~/Library`, Homebrew's or Apple's git |
-| `linux_desktop.py` | Linux's side: best-effort X11 window focus (`wmctrl`, `xprop`), the credentials file, the XDG folders, git (apt's, then `/usr/local`'s) |
+| `desktop.py` | the platform interface: `Desktop` (where the packaged app keeps its files, which git, where Claude Code keeps its sign-in, the process table, the window's wording) and `SessionHost` (what sessions run in, and bringing one forward); `current()` picks this computer's. See [Platforms](#platforms) |
+| `mac_desktop.py` | the Mac's side: the iTerm2 tab map over one Python API connection that follows iTerm2's layout announcements (`it2` only as a focus fallback), the Claude app, the Keychain, `~/Library`, the process table in one kernel call, Homebrew's or Apple's git |
+| `linux_desktop.py` | Linux's side: best-effort X11 window focus (`wmctrl`, `xprop`), the credentials file, the XDG folders, the process table from `/proc/<pid>/stat`, git (apt's, then `/usr/local`'s) |
 | `helpers.py` | the few helpers the collector shares with the platform modules |
 | `usage.py` | incremental transcript scanner behind the usage panel: daily tokens and cost, and when each agent was running over the last day, background commands included |
 | `projects.py` | which project a folder belongs to: its git repo (worktrees merged, clones merged by origin), else the folder its session started in |
@@ -27,7 +27,7 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 | `grange.py` | reporting to agent-grange: which sessions go (the patterns from the settings, `reported(name, patterns)`, and `samples(pattern)`, which draws strings a pattern matches from Python's own parse of it), `report()` for the entries, `Reporter` for when a push is due, `History` for when reporting was on and how the grange answered (the band under agents at work), and `put_farm()`, the `PUT /v1/farm` to the grange on this Mac. The contract is agent-grange's `docs/requirements.md`, sections 4.1 and 5.1 |
 | `apppaths.py` | where logs and settings live: next to the code from a checkout, else where the platform says (`~/Library` on the Mac, the XDG config and state folders on Linux) |
 | `supervisor.py`, `supervisor.sh` | development runner that restarts `main.py` when a `.py` file changes |
-| `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentFarm`, `Info.plist`) |
+| `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentFarm`, `Info.plist`). SwiftTerm draws with Metal where it can, at about half the CPU; it draws emoji a little smaller then |
 | `linux/` | the GTK/VTE host app (`agent_farm.py`, run by the system's `python3`) and its desktop entry |
 | `resources/` | what both apps carry: the icon's rooster artwork and its license notice |
 | `packaging/` | the PyInstaller spec, shared by both platforms; `macos/` the hardened-runtime entitlements for the Python side, `debian/` the Debian package's control file |
@@ -98,13 +98,24 @@ the release's `linux-package` job. Each platform module's tests are `tests/test_
 and what both apps carry (the icon's artwork) is in `resources/`. Both builds run `check_requirements.py`
 first, which holds them to one Python (`BUILD_PYTHON`).
 
+Both windows tell the monitor when nobody can see them (minimized, hidden, wholly behind others,
+on another desktop) and when they can be seen again, by the keys F34 and F35, which no keyboard
+has. In between the monitor draws nothing, which is over half of its work, and goes on with the
+rest: it reads the sessions, reports to agent-grange and keeps the title up (`AgentFarm.see`). A
+window speaks only while the monitor has a title set, since before that nothing is listening. The
+Mac says outright when a window cannot be seen. GTK 3 only says when one is minimized, so the Linux
+window also asks to be painted every five seconds: a desktop does not paint a window that is wholly
+covered. That holds on Wayland; on X11 it depends on the desktop, and one that paints all the same
+has a monitor that draws as before. So does any other terminal, iTerm2 say, which says nothing.
+
 Another platform, Windows say, is a sibling of these two: a `windows_desktop.py` with its
 `Desktop` and `SessionHost`, named in `current()`; a host app in `windows/`; a build script; and
 a workflow. A few places in the shared code still assume a Unix-like system, the same on the Mac
 and Linux, and would move behind the interface then:
 
-- `collector.Collector._ttys_for` finds each session's terminal with `/bin/ps` (without it the
-  map is empty, and `SessionHost.locate` gets the session's process to go by instead)
+- `collector.Collector._ttys_for` finds each session's terminal with `/bin/ps` when
+  `Desktop.process_table` does not say it (without `ps` the map is empty, and
+  `SessionHost.locate` gets the session's process to go by instead)
 - `grange._time_limit` bounds a slow pattern with `SIGALRM`
 - `main.AgentFarm.on_mount` quits on `SIGHUP` as well as `SIGTERM`
 - `grange` reads gh's login from `~/.config/gh` (`GH_CONFIG_DIR` overrides it)

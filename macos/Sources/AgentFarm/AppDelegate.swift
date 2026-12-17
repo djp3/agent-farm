@@ -29,6 +29,13 @@ enum Theme {
 final class FirstClickTerminalView: LocalProcessTerminalView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    /// With Metal, the text is drawn in a view that lies on top of this one. The mouse would land
+    /// there, on a view that leaves the first click to AppKit; it is meant for this one.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit?.layer is CAMetalLayer ? self : hit
+    }
+
     /// The names the monitor can ask for that have a cursor of their own; any other name,
     /// "default" among them, is the I-beam.
     private static let pointers: [String: NSCursor] = [
@@ -101,6 +108,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Loca
     private var coreRunning = false
     /// Set by Restart Monitor; consumed when the old process has actually gone away.
     private var restartRequested = false
+    /// The monitor is up and reads its keys: from when it sets its title until it clears it.
+    private var coreListening = false
+    /// What the monitor was last told of its window (tellSight). It starts out taking it that
+    /// the window can be seen.
+    private var toldInSight = true
 
     private let defaults = UserDefaults.standard
     private var fontSize: CGFloat {
@@ -184,12 +196,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Loca
         t.fontSmoothing = fontSmoothing
         t.followPointerRequests()
         w.contentView?.addSubview(t)
+        drawWithMetal(t)
         terminal = t
         window = w
 
         w.makeKeyAndOrderFront(nil)
         w.makeFirstResponder(t)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Has the GPU draw the text, which takes the window about half the CPU. SwiftTerm draws
+    /// without it unless asked, and goes on doing so where Metal cannot start.
+    private func drawWithMetal(_ view: LocalProcessTerminalView, afresh: Bool = false) {
+        do {
+            if afresh { try view.setUseMetal(false) }
+            try view.setUseMetal(true)
+        } catch {
+            NSLog("agent-farm: Metal could not start: \(error)")
+        }
+    }
+
+    /// The window has gone out of everyone's sight, or come back.
+    func windowDidChangeOcclusionState(_ note: Notification) { tellSight() }
+
+    /// Tells the monitor when nobody can see its window: minimized, hidden, wholly behind others,
+    /// on another desktop, or on a screen that is off. It draws nothing then, and goes on reading
+    /// the sessions. SwiftTerm goes by the same state and stops painting, but the monitor cannot
+    /// know that by itself. It is told with a key that no keyboard has, F34 or F35 as a terminal
+    /// sends it (main.OUT_OF_SIGHT, main.IN_SIGHT).
+    private func tellSight() {
+        let inSight = window.occlusionState.contains(.visible)
+        guard coreListening, inSight != toldInSight else { return }
+        toldInSight = inSight
+        terminal.process.send(data: Array((inSight ? "\u{1b}[57398u" : "\u{1b}[57397u").utf8)[...])
     }
 
     // MARK: - the Python core
@@ -233,6 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Loca
         }
         terminal.feed(text: "\u{1b}[2J\u{1b}[H")
         coreRunning = true
+        toldInSight = true
         terminal.startProcess(executable: exe, args: [], environment: childEnvironment(), execName: "agent-farm-core")
     }
 
@@ -250,7 +290,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Loca
     func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
 
     func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
-        DispatchQueue.main.async { [weak self] in self?.window.title = title.isEmpty ? self?.defaultTitle ?? "" : title }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.window.title = title.isEmpty ? self.defaultTitle : title
+            // One that was started while its window was out of sight is told so now: nothing
+            // will change to tell it later.
+            self.coreListening = self.coreRunning && !title.isEmpty
+            self.tellSight()
+        }
     }
 
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
@@ -259,6 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Loca
         coreRunning = false
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.coreListening = false
             (self.terminal as? FirstClickTerminalView)?.showPointer(named: "default")   // no one left to ask
             // The monitor clears its title only on a clean quit; after a crash its last title
             // (chickens for sessions it no longer watches) would stay in the Dock and switcher.
@@ -373,6 +421,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Loca
     @objc func toggleSmoothing(_ sender: NSMenuItem) {
         fontSmoothing.toggle()
         terminal.fontSmoothing = fontSmoothing
+        // Metal keeps a picture of every glyph it has drawn, and files it by font and glyph alone.
+        // Only a renderer started afresh draws them again with the smoothing there is now.
+        if terminal.isUsingMetalRenderer { drawWithMetal(terminal, afresh: true) }
         terminal.needsDisplay = true
         sender.state = fontSmoothing ? .on : .off
     }

@@ -1,9 +1,10 @@
-"""Helper programs the collector runs itself are run by absolute path: ps for each session's
-terminal. Which git runs is the platform's to say (tests/test_mac_desktop.py and
+"""Helper programs the collector runs itself are run by absolute path: ps for a session's
+terminal, when the process table does not say it. Which git runs is the platform's to say (tests/test_mac_desktop.py and
 tests/test_linux_desktop.py); without one, nothing is ever run."""
 import subprocess
 
 import collector
+from desktop import Proc
 
 
 def _fake_run(answers):
@@ -35,6 +36,17 @@ def test_ps_is_absolute(monkeypatch):
     monkeypatch.setattr(collector.subprocess, "run", run)
     assert collector.Collector._ttys_for([1]) == {1: "/dev/ttys001"}
     assert calls == [["/bin/ps", "-o", "pid=,tty=", "-p", "1"]]
+
+
+def test_ps_is_asked_only_for_terminals_the_process_table_does_not_say(monkeypatch):
+    run, calls = _fake_run({"/bin/ps": "3 console\n"})
+    monkeypatch.setattr(collector.subprocess, "run", run)
+    table = [Proc(1, 0, "claude", "/dev/ttys001"), Proc(2, 0, "claude", "")]      # 2 runs in no terminal
+    assert collector.Collector._ttys_for([1, 2], table) == {1: "/dev/ttys001"}
+    assert calls == []
+    table.append(Proc(3, 0, "claude", None))
+    assert collector.Collector._ttys_for([1, 2, 3], table) == {1: "/dev/ttys001", 3: "/dev/console"}
+    assert calls == [["/bin/ps", "-o", "pid=,tty=", "-p", "3"]]
 
 
 def test_a_linux_tty_from_ps_is_normalized_too(monkeypatch):

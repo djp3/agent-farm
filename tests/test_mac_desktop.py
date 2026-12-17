@@ -5,17 +5,25 @@ while iTerm2 is not running, the pass out of the environment once connected, a r
 announcement and once a minute, and focus over the connection when there is one. A session is
 brought forward by activating iTerm2 through Launch Services first. git is Homebrew's, else
 Apple's when the developer tools are installed, else none (Apple's stub would pop up the
-installer dialog). Every helper program is run by absolute path."""
+installer dialog). The process table is read in one call. Every helper program is run by
+absolute path."""
 import asyncio
+import ctypes
+import errno
+import fcntl
 import os
 import subprocess
 import sys
+import termios
 import threading
+import types
 
+import psutil
 import pytest
 
 import collector
 import mac_desktop
+from desktop import Proc
 from mac_desktop import ITerm2Map
 
 
@@ -221,13 +229,102 @@ def test_focus_without_a_connection_or_it2_says_so(monkeypatch):
 
 
 def test_iterm_running_reads_the_process_table(monkeypatch):
+    def running(name):
+        table = [Proc(os.getpid(), os.getppid(), "python"), Proc(2, 1, name)]
+        monkeypatch.setattr(mac_desktop, "read_process_table", lambda: table)
+        return mac_desktop.iterm_running()
+    assert running("iTerm2")
+    assert not running("iTermServer-3.7.2")
+
+
+# ---- the process table --------------------------------------------------------------------- #
+on_a_mac = pytest.mark.skipif(sys.platform != "darwin", reason="reads the Mac's own process table")
+
+
+def _kinfo(pid, ppid, name, device=mac_desktop.NO_DEVICE):
+    return mac_desktop.KINFO_PROC.pack(pid, name, ppid, device)
+
+
+def _me():
+    return _kinfo(os.getpid(), os.getppid(), b"python")
+
+
+@on_a_mac
+def test_the_process_table_has_a_childs_parent_name_and_terminal():
+    """The real table, against a process whose every field is known: the layout it is read by is
+    the one this macOS has."""
+    ours, its = os.openpty()
+    child = subprocess.Popen(["/bin/cat"], stdin=its, stdout=its, stderr=its, start_new_session=True,
+                             preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+    apart = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)       # in no terminal
+    try:
+        table = {p.pid: p for p in mac_desktop.read_process_table()}
+        assert table[child.pid] == Proc(child.pid, os.getpid(), "cat", os.ttyname(its))
+        assert table[apart.pid] == Proc(apart.pid, os.getpid(), "sleep", "")
+        assert table[1].name == "launchd" and table[1].ppid == 0
+    finally:
+        for p in (child, apart):
+            p.kill()
+            p.wait()
+        os.close(ours)
+        os.close(its)
+
+
+@on_a_mac
+def test_the_mac_never_asks_about_each_process_in_turn(monkeypatch):
+    """With 1,700 processes that was 80 ms of CPU every second."""
+    def one_at_a_time(*a, **k):
+        raise AssertionError("psutil.process_iter makes several calls for every process")
+    monkeypatch.setattr(psutil, "process_iter", one_at_a_time)
+    assert any(p.pid == os.getpid() for p in mac_desktop.MacDesktop().process_table())
+
+
+@pytest.mark.parametrize("table", [
+    lambda: _kinfo(os.getpid(), os.getppid() + 1, b"python"),        # not where our parent is kept
+    lambda: _me() + b"\0" * 8,                                       # records of another size
+    lambda: (_ for _ in ()).throw(OSError(1, "Operation not permitted")),
+])
+def test_a_table_of_another_layout_is_not_believed(monkeypatch, table):
     class P:
-        def __init__(self, name):
-            self.info = {"name": name}
-    monkeypatch.setattr(mac_desktop.psutil, "process_iter", lambda attrs: [P("Finder"), P("iTerm2")])
-    assert mac_desktop.iterm_running()
-    monkeypatch.setattr(mac_desktop.psutil, "process_iter", lambda attrs: [P("Finder"), P("iTermServer-3.7.2")])
-    assert not mac_desktop.iterm_running()
+        info = {"pid": 5, "ppid": 1, "name": "claude"}
+    monkeypatch.setattr(mac_desktop, "_kinfo_procs", table)
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs: [P()])
+    assert mac_desktop.MacDesktop().process_table() == [Proc(5, 1, "claude", None)]
+
+
+def test_a_table_that_outgrows_its_room_is_asked_for_again(monkeypatch):
+    """Processes start between asking how big the table is and reading it."""
+    answers = []
+
+    class Libc:
+        def sysctl(self, mib, n, table, size, new, new_size):
+            answers.append("size" if table is None else "table")
+            if table is None:
+                size._obj.value = len(_me())
+            elif answers.count("table") < 3:
+                ctypes.set_errno(errno.ENOMEM)
+                return -1
+            else:
+                ctypes.memmove(table, _me(), len(_me()))
+                size._obj.value = len(_me())
+            return 0
+    monkeypatch.setattr(mac_desktop, "_libc", Libc())
+    assert mac_desktop.read_process_table() == [Proc(os.getpid(), os.getppid(), "python", "")]
+    assert answers == ["size", "table"] * 3
+
+
+def test_a_terminal_its_device_number_does_not_name_is_left_to_ps(monkeypatch):
+    pty = os.makedev(16, 7)
+    monkeypatch.setattr(mac_desktop.os, "stat", lambda path: types.SimpleNamespace(
+        st_rdev={"/dev/ttys007": pty}[path]))
+    assert mac_desktop._tty_path(pty) == "/dev/ttys007"
+    assert mac_desktop._tty_path(mac_desktop.NO_DEVICE) == ""
+    assert mac_desktop._tty_path(os.makedev(4, 7)) is None          # another driver's number 7
+
+    def gone(path):
+        raise FileNotFoundError(path)
+    monkeypatch.setattr(mac_desktop.os, "stat", gone)
+    assert mac_desktop._tty_path(pty) is None
 
 
 def test_the_map_records_its_state_and_each_beat(monkeypatch):

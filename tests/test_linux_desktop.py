@@ -3,6 +3,8 @@ import pty
 import signal
 import subprocess
 import sys
+import time
+import types
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,7 @@ import pytest
 import collector
 import linux_desktop
 import mac_desktop
+from desktop import Proc
 
 _real_tty_matches = linux_desktop._session_tty_matches
 
@@ -121,6 +124,70 @@ def test_tty_lookup_sees_a_pty_opened_after_psutil_warmed_its_terminal_map():
         os.kill(pid, signal.SIGTERM)
         os.waitpid(pid, 0)
         os.close(master)
+
+
+def _proc(tmp_path, monkeypatch, stats):
+    """A made-up /proc: pid -> the text of its stat file, or None for one that has just ended."""
+    for pid, stat in stats.items():
+        (tmp_path / str(pid)).mkdir()
+        if stat is not None:
+            (tmp_path / str(pid) / "stat").write_bytes(stat)
+    (tmp_path / "meminfo").write_text("not a process")
+    monkeypatch.setattr(linux_desktop, "PROC", str(tmp_path))
+
+
+def test_the_process_table_comes_from_one_file_per_process(monkeypatch, tmp_path):
+    pts, console = os.makedev(136, 3), os.makedev(4, 1)
+    monkeypatch.setattr(linux_desktop, "_tty_path",
+                        lambda device: {0: "", pts: "/dev/pts/3", console: None}[device])
+    _proc(tmp_path, monkeypatch, {
+        1: b"1 (systemd) S 0 1 1 0 -1 4194560 97 0\n",
+        20: b"20 (claude) S 1 20 20 %d 20 4194304 5 0\n" % pts,
+        21: b"21 (tmux: server) (x) S 1 21 21 0 -1 4194304 5 0\n",      # spaces and brackets in the name
+        22: b"22 (caf\xc3) R 20 22 20 %d 20 4194304 5 0\n" % console,     # a name cut inside a character
+        23: None,
+    })
+    assert sorted(linux_desktop.read_process_table()) == [
+        Proc(1, 0, "systemd", ""), Proc(20, 1, "claude", "/dev/pts/3"),
+        Proc(21, 1, "tmux: server) (x", ""), Proc(22, 20, "caf\ufffd", None)]
+
+
+def test_a_terminal_its_device_number_does_not_name_is_left_to_ps(monkeypatch):
+    devices = {"/dev/pts/300": os.makedev(136, 300)}
+    real = os.stat
+    monkeypatch.setattr(linux_desktop.os, "stat", lambda path, **kw: types.SimpleNamespace(
+        st_rdev=devices[path]) if path in devices else real(path, **kw))
+    assert linux_desktop._tty_path(os.makedev(136, 300)) == "/dev/pts/300"
+    assert linux_desktop._tty_path(0) == ""
+    assert linux_desktop._tty_path(os.makedev(4, 300)) is None              # a console or a serial line
+    assert linux_desktop._tty_path(os.makedev(136, 99999)) is None          # gone, or another container's
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the real /proc")
+def test_the_real_process_table_has_a_childs_parent_name_and_terminal(monkeypatch):
+    def one_at_a_time(*a, **k):
+        raise AssertionError("psutil.process_iter reads several files for every process")
+    monkeypatch.setattr(linux_desktop.psutil, "process_iter", one_at_a_time)
+    pid, master = pty.fork()
+    if pid == 0:
+        os.execl("/bin/sleep", "sleep", "30")
+    apart = subprocess.Popen(["/bin/sleep", "30"], start_new_session=True)       # in no terminal
+    try:
+        tty = os.readlink(f"/proc/{pid}/fd/0")
+        for _ in range(100):                          # the fork has its own name once it runs sleep
+            table = {p.pid: p for p in linux_desktop.LinuxDesktop().process_table()}
+            if table[pid].name == "sleep":
+                break
+            time.sleep(0.02)
+        assert table[pid] == Proc(pid, os.getpid(), "sleep", tty)
+        assert table[apart.pid] == Proc(apart.pid, os.getpid(), "sleep", "")
+        assert table[os.getpid()].ppid == os.getppid()
+    finally:
+        os.kill(pid, signal.SIGTERM)
+        os.waitpid(pid, 0)
+        os.close(master)
+        apart.kill()
+        apart.wait()
 
 
 def test_focus_refuses_a_reused_pid_that_started_after_the_registry_session(monkeypatch):
