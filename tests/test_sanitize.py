@@ -2,7 +2,10 @@
 terminal, so control characters are removed where text enters the model."""
 import json
 
-from collector import clean_text, tail_for
+import collector
+import main
+from collector import Collector, Instance, clean_text, tail_for
+from desktop import Proc
 
 ESC = "\x1b"
 BEL = "\x07"
@@ -43,3 +46,32 @@ def test_transcript_rows_are_sanitized_at_ingest(tmp_path):
     tool = t.current_tool
     assert tool is not None and ESC not in tool[0] and ESC not in tool[1]
     assert t.queued and all(ESC not in q["content"] for q in t.queued)
+
+
+def test_a_name_from_a_command_line_is_sanitized_too(monkeypatch):
+    """A `claude` with no registry entry is named by its -n, which may be a title from elsewhere."""
+    class Process:
+        def __init__(self, pid):
+            pass
+
+        def cmdline(self):
+            return ["claude", "-n", f"orchard {ESC}]52;c;QUJD{ESC}\\{ESC}[2J PR 12"]
+
+        def create_time(self):
+            return 1000.0
+
+        def cwd(self):
+            return "/tmp"
+    monkeypatch.setattr(collector.psutil, "Process", Process)
+    [inst] = Collector._unregistered(set(), [Proc(5, 1, "claude")])
+    assert ESC not in inst.name and inst.name.startswith("orchard ") and inst.name.endswith(" PR 12")
+
+
+def test_a_folders_name_is_sanitized_in_the_detail_pane_and_kept_for_git():
+    folder = f"/tmp/orchard{ESC}[2J"
+    inst = Instance(pid=5, name="orchard", cwd=folder, alive=True, status="idle", started_at=1000.0)
+    inst.git = {"root": f"/tmp/{ESC}c", "repo": f"repo{BEL}", "remote": f"host/{ESC}]0;x{BEL}", "branch": "main"}
+    shown = main.detail_text(inst, 1001.0).plain
+    assert ESC not in shown and BEL not in shown
+    assert "/tmp/orchard[2J" in shown and "repo @ main" in shown
+    assert inst.cwd == folder

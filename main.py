@@ -732,7 +732,7 @@ def detail_text(obj, now: float) -> Text:
         if v in (None, "", 0, 0.0):
             return
         out.append(f"{k:<10}", style="bold dim")
-        out.append(f"{v}\n", style=style)
+        out.append(f"{clean_text(v)}\n", style=style)    # a folder is kept as it is named, for git to find
 
     if isinstance(obj, Instance):
         i = obj

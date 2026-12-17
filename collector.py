@@ -871,7 +871,7 @@ class Collector:
                 inst = Instance(pid=p.pid, kind="unregistered",
                                 started_at=proc.create_time(), cwd=proc.cwd() or "")
                 if "-n" in cmd and cmd.index("-n") + 1 < len(cmd):
-                    inst.name = cmd[cmd.index("-n") + 1]
+                    inst.name = clean_text(cmd[cmd.index("-n") + 1])
                 found.append(inst)
             except Exception:                # gone, unreadable, odd argv: skip this one
                 continue
