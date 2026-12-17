@@ -213,6 +213,18 @@ at(5, lambda: opened[0]._agent_farm_spawn()); at(7, note, "second"); at(7.1, lam
     assert heard == {"second": [GONE]}
 
 
+def test_the_window_shows_the_monitors_title_and_its_own_when_the_monitor_ends(tmp_path):
+    """That is where the chickens are: in the task bar and the window switcher."""
+    _heard_out_of_sight(tmp_path, """
+import os, signal
+def title(name): (here / name).write_text(opened[0].get_title())
+at(2, lambda: setattr(opened[0], "_agent_farm_smoke", False))        # or it quits with its monitor
+at(3, title, "running"); at(3.1, lambda: os.kill(opened[0]._agent_farm_pid, signal.SIGKILL))
+at(5, title, "ended"); at(5.1, lambda: opened[0].close())""")
+    assert (tmp_path / "heard" / "running").read_text() == "a made-up title"
+    assert (tmp_path / "heard" / "ended").read_text() == "agent-farm"
+
+
 def _has_ended(pid) -> bool:
     """Gone, or a zombie: killed, with its parent gone, until init gets round to it."""
     try:

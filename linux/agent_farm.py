@@ -50,7 +50,8 @@ def _read_version() -> str:
 
 def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
     app = Gtk.Application.get_default()
-    window = Gtk.ApplicationWindow(application=app, title=f"agent-farm v{version}" if version else "agent-farm")
+    name = f"agent-farm v{version}" if version else "agent-farm"
+    window = Gtk.ApplicationWindow(application=app, title=name)
     window.set_default_size(1120, 760)
 
     outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -108,8 +109,12 @@ def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
             terminal.feed_child(IN_SIGHT if seen else OUT_OF_SIGHT)
 
     def title_changed(_terminal) -> None:
+        """The window's title is the monitor's, with a chicken for each session that is at work or
+        waiting. It is the window's own again while no monitor has one up."""
         nonlocal listening
-        listening = bool(terminal.get_window_title())
+        title = terminal.get_window_title()
+        listening = bool(title)
+        window.set_title(title or name)
         tell_sight()        # one started while its window was out of sight is told so now
 
     def look() -> bool:
