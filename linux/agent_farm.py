@@ -140,7 +140,6 @@ def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
     def spawn() -> None:
         nonlocal listening, told
         listening, told = False, True
-        terminal.feed(b"\x1b]0;\x07")     # one that crashed left its title, and a title set again is no change
         if not os.path.isabs(core_path) or not os.path.isfile(core_path) or not os.access(core_path, os.X_OK):
             message = f"Core executable is missing or not executable: {core_path}"
             status.set_text(message)
@@ -180,6 +179,10 @@ def create_window(core_path: str, version: str) -> Gtk.ApplicationWindow:
         nonlocal listening
         window._agent_farm_pid = None
         listening = False
+        # One that crashed leaves its title up, and the same title set by the next would be no
+        # change to be told of. Now, not as the next one starts: out of sight VTE reads what it is
+        # sent in batches, and a title taken away and set again in one batch is no change either.
+        terminal.feed(b"\x1b]0;\x07")
         try:
             exit_code = os.waitstatus_to_exitcode(status_code)
         except ValueError:
