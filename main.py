@@ -217,20 +217,32 @@ def _model_look(models: list[tuple[str, int]]):
     return (lambda m: model_slot(m) if m in named else MODEL_OTHER), (lambda m: order.get(m, len(order)))
 
 
+# What a week bar's fill is made of: (name, (hue, glyph), share of the fill) for each part. The
+# bar is drawn from the looks and the shares, and its tip gives the names and the figures.
+Made = list[tuple[str, tuple[str, str], float]]
+
+
+def _week_made_of(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool, now: float) -> tuple[Made, Made]:
+    """The week bar's fill: Claude Code's part by model, split the way the project graph splits
+    it and in the output-by-model bar's order, and then chats and Cowork, which have no model
+    and are gray. Both empty without a current week or any Claude Code use in it."""
+    week, total, surfaces, code_pct, split, worth = _week_split(scanner, rep, enabled, now)
+    if not week or not worth or total <= 0:
+        return [], []
+    by_model: Counter = sum(split.values(), Counter())
+    look, order = _model_look([(m, n) for m, n in scanner.model_split(USAGE_DAYS) if n > 0])
+    return ([(m, look(m), code_pct / total * n / worth) for m, n in sorted(by_model.items(), key=lambda kv: order(kv[0]))],
+            [(name, SURFACE_BAR, p / 100.0) for name, p in surfaces if p > 0])
+
+
 def week_parts(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool,
                now: float | None = None) -> list[tuple[str, str, float]]:
     """The week bar's fill by model, as (hue, glyph, share of the fill): Claude Code's part split
     the way the project graph splits it, then chats and Cowork in gray, which have no model.
     Empty without a current week or any use in it."""
-    now = time.time() if now is None else now
-    week, total, surfaces, code_pct, split, worth = _week_split(scanner, rep, enabled, now)
-    if not week or not worth or total <= 0:
-        return []
-    by_model: Counter = sum(split.values(), Counter())
-    look, order = _model_look([(m, n) for m, n in scanner.model_split(USAGE_DAYS) if n > 0])
-    parts = [(*look(m), code_pct / total * n / worth) for m, n in sorted(by_model.items(), key=lambda kv: order(kv[0]))]
-    other = sum(p for _, p in surfaces) / 100.0
-    return parts + ([(*SURFACE_BAR, other)] if other else [])
+    models, surfaces = _week_made_of(scanner, rep, enabled, time.time() if now is None else now)
+    other = sum(share for _, _, share in surfaces)
+    return [(*look, share) for _, look, share in models] + ([(*SURFACE_BAR, other)] if other else [])
 
 
 def _of_family(model: str, name: str) -> bool:
@@ -238,16 +250,13 @@ def _of_family(model: str, name: str) -> bool:
     return model == name or model.startswith(f"{name}-")
 
 
-def scoped_week_parts(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool,
-                      now: float | None = None) -> dict[str, list[tuple[str, str, float]]]:
-    """Each model's week ("week · fable") split between that model's versions, as (hue, glyph,
-    share of the fill) by bar label: by what Claude Code's messages on each version were worth
-    since that week began, in the output-by-model bar's hues and order, as the week bar is
-    split. Chats name no model, so the versions share the whole fill. A week that has reset
-    since the reading, or has no Claude Code use of its model, gets no entry and keeps the
-    one hue _calm_hue gives it."""
-    now = time.time() if now is None else now
-    out: dict[str, list[tuple[str, str, float]]] = {}
+def _scoped_made_of(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool, now: float) -> dict[str, Made]:
+    """Each model's week ("week · fable") split between that model's versions, by bar label: by
+    what Claude Code's messages on each version were worth since that week began, in the
+    output-by-model bar's hues and order, as the week bar is split. Chats name no model, so
+    the versions share the whole fill. A week that has reset since the reading, or has no
+    Claude Code use of its model, gets no entry."""
+    out: dict[str, Made] = {}
     if not rep or not enabled:
         return out
     look = order = None
@@ -263,8 +272,17 @@ def scoped_week_parts(scanner: UsageScanner, rep: LimitsReport | None, enabled: 
             continue
         if look is None:
             look, order = _model_look([(m, n) for m, n in scanner.model_split(USAGE_DAYS) if n > 0])
-        out[w.label] = [(*look(m), n / worth) for m, n in sorted(by_model.items(), key=lambda kv: order(kv[0]))]
+        out[w.label] = [(m, look(m), n / worth) for m, n in sorted(by_model.items(), key=lambda kv: order(kv[0]))]
     return out
+
+
+def scoped_week_parts(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool,
+                      now: float | None = None) -> dict[str, list[tuple[str, str, float]]]:
+    """Each model's week split between that model's versions, as (hue, glyph, share of the fill)
+    by bar label. A week with nothing to split gets no entry and keeps the one hue _calm_hue
+    gives it."""
+    made = _scoped_made_of(scanner, rep, enabled, time.time() if now is None else now)
+    return {label: [(*look, share) for _, look, share in parts] for label, parts in made.items()}
 
 
 def projects_text(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool, width: int,
@@ -1043,10 +1061,12 @@ def fmt_countdown(at: datetime | None, now: float) -> str:
 def limits_text(rep: LimitsReport | None, enabled: bool, width: int, now: float | None = None,
                 polling: bool = True, hues: dict[str, str] | None = None,
                 week_parts: list[tuple[str, str, float]] | None = None,
-                scoped_parts: dict[str, list[tuple[str, str, float]]] | None = None) -> Text:
+                scoped_parts: dict[str, list[tuple[str, str, float]]] | None = None,
+                tips: dict[str, Tip] | None = None) -> Text:
     """The plan-limit block of the usage panel: what /usage shows in Claude Code, one bar per
     window. `week_parts` split the week and spend bars by model, `scoped_parts` each model's
-    week by version (by label). Off: a one-line pointer to Settings. Failed: the last bars plus the reason.
+    week by version (by label), and `tips` (by label too) are what a bar's row says under the
+    mouse. Off: a one-line pointer to Settings. Failed: the last bars plus the reason.
     Not polling (nothing has worked since the last fetch): the age keeps growing, so the
     header says it is paused."""
     t = Text()
@@ -1073,6 +1093,7 @@ def limits_text(rep: LimitsReport | None, enabled: bool, width: int, now: float 
     reset_w = 6                                         # "13h05m" left until the window resets, or "$12.50"
     bar_w = max(8, width - label_w - 1 - 1 - 4 - 2 - reset_w)
     for w in rep.windows:
+        row = len(t)
         t.append(f"{w.label:<{label_w}} ", style="dim")
         # Nothing says which models the extra spend went to, so the week's mix is its estimate too.
         parts = week_parts if w.label in ("week", EXTRA_LABEL) else (scoped_parts or {}).get(w.label)
@@ -1084,6 +1105,8 @@ def limits_text(rep: LimitsReport | None, enabled: bool, width: int, now: float 
         left = fmt_countdown(w.resets_at, now) or w.money_left
         if left:
             t.append(f"  {left:>{reset_w}}", style="dim")
+        if tips and w.label in tips:
+            t.stylize(Style(meta={"tip": tips[w.label]}), row, len(t))
         t.append("\n")
     for line in _surface_lines(rep.surfaces, width):
         t.append(line + "\n", style="dim")
@@ -1552,6 +1575,24 @@ def _share(part: float, whole: float) -> str:
     return f"{'<1' if 0 < pct < 0.5 else f'{pct:.0f}'}%"
 
 
+def _tip(title: str, label: str, rows: list[tuple[str, tuple[str, str], str, str]], total: str) -> Tip:
+    """The tip that splits a bar: the bar's name and what is measured, a row for each part as
+    (name, the (hue, glyph) of its swatch, its figure, its share or ""), and the whole when
+    there is more than one part. A name too long for the tooltip gives way to the figures."""
+    names = [clean_text(name) or "?" for name, _, _, _ in rows]
+    fig_w = max(len(figure) for figure in [r[2] for r in rows] + [total])
+    share_w = max(len(r[3]) for r in rows)
+    # swatch, space, name, two spaces, figure and, with shares, two more and the share
+    name_w = min(max(len(n) for n in names + ["total"]), TIP_W - 4 - fig_w - (2 + share_w if share_w else 0))
+    lines: list[tuple[tuple[str, str], ...]] = [((title, "bold"),), ((label, "dim"),)]
+    for name, (_, (hue, glyph), figure, share) in zip(names, rows):
+        row = f" {_fit_name(name, name_w)}  {figure:>{fig_w}}"
+        lines.append(((glyph, hue), (row + (f"  {share:>{share_w}}" if share_w else ""), "")))
+    if len(rows) > 1:
+        lines.append(((f"  {'total':<{name_w}}  {total:>{fig_w}}", "bold"),))
+    return tuple(lines)
+
+
 def day_tip(day: DayUsage, key: str, label: str, scale: float | None, look) -> Tip | None:
     """What a day's bar is drawn from, by model: each model's part of the day's measure, largest
     first, under the day and the measure, and then the day's whole when there is more than one.
@@ -1564,25 +1605,34 @@ def day_tip(day: DayUsage, key: str, label: str, scale: float | None, look) -> T
         return None
     whole = getattr(day, key)
     if scale is None:
-        figures, shares = [_whole(n) for _, n in parts], [_share(n, whole) for _, n in parts]
-        total = _whole(whole)
+        rows, total = [(m, look(m), _whole(n), _share(n, whole)) for m, n in parts], _whole(whole)
     else:
-        figures, shares = [_fine_pct(n * scale) for _, n in parts], []
-        total = _fine_pct(whole * scale)
-    names = [clean_text(m) or "?" for m, _ in parts]
-    fig_w = max(len(f) for f in figures + [total])
-    share_w = max((len(s) for s in shares), default=0)
-    # swatch, space, name, two spaces, figure and, for a count, two more and its share
-    name_w = min(max(len(n) for n in names + ["total"]), TIP_W - 4 - fig_w - (2 + share_w if shares else 0))
-    lines: list[tuple[tuple[str, str], ...]] = [
-        ((f"{datetime.strptime(day.date, '%Y-%m-%d'):%a %b %d}", "bold"),), ((label, "dim"),)]
-    for k, ((model, _), name) in enumerate(zip(parts, names)):
-        hue, glyph = look(model)
-        row = f" {_fit_name(name, name_w)}  {figures[k]:>{fig_w}}"
-        lines.append(((glyph, hue), (row + (f"  {shares[k]:>{share_w}}" if shares else ""), "")))
-    if len(parts) > 1:
-        lines.append(((f"  {'total':<{name_w}}  {total:>{fig_w}}", "bold"),))
-    return tuple(lines)
+        rows, total = [(m, look(m), _fine_pct(n * scale), "") for m, n in parts], _fine_pct(whole * scale)
+    return _tip(f"{datetime.strptime(day.date, '%Y-%m-%d'):%a %b %d}", label, rows, total)
+
+
+WEEK_TIP, MODEL_WEEK_TIP = "est. % of weekly limit", "est. % of its weekly limit"
+
+
+def week_tips(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool,
+              now: float | None = None) -> dict[str, Tip]:
+    """The tip of each week bar that has a split, by the bar's label: what its percent is made
+    of, largest first, in hundredths of that percent as a day's limit use is given. The week's
+    is Claude Code's part by model, with chats and Cowork among them; a model's week is its
+    versions. The split is the bar's own (week_parts, scoped_week_parts), so a bar drawn whole
+    because it needs attention has its tip all the same, and one with nothing to split has none."""
+    now = time.time() if now is None else now
+    models, surfaces = _week_made_of(scanner, rep, enabled, now)
+    made = {label: (parts, MODEL_WEEK_TIP) for label, parts in _scoped_made_of(scanner, rep, enabled, now).items()}
+    if models:
+        made["week"] = (models + surfaces, WEEK_TIP)
+    tips: dict[str, Tip] = {}
+    for w in rep.windows if rep and enabled else ():
+        if w.label in made and w.label not in tips:              # the first of a label, as _current_week takes it
+            parts, label = made[w.label]
+            rows = [(name, look, _fine_pct(share * w.used_pct), "") for name, look, share in sorted(parts, key=lambda r: -r[2])]
+            tips[w.label] = _tip(w.label, label, rows, _fine_pct(w.used_pct))
+    return tips
 
 
 def usage_text(scanner: UsageScanner, metric_idx: int, width: int,
@@ -1616,7 +1666,8 @@ def usage_text(scanner: UsageScanner, metric_idx: int, width: int,
     split = [(m, n) for m, n in scanner.model_split(USAGE_DAYS) if n > 0]
     t.append_text(limits_text(limits, limits_on, width, now, polling=polling, hues=model_hues(split),
                               week_parts=week_parts(scanner, limits, limits_on, now),
-                              scoped_parts=scoped_week_parts(scanner, limits, limits_on, now)))
+                              scoped_parts=scoped_week_parts(scanner, limits, limits_on, now),
+                              tips=week_tips(scanner, limits, limits_on, now)))
     t.append("\n")
 
     vals = [getattr(d, key) for d in days]

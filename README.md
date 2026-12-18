@@ -390,7 +390,10 @@ reading, it says `reset` until the next fetch.
   output-by-model bar below, estimated the way the project graph is, with chats and Cowork in
   gray at its end. A model's week, such as Fable's, is split the same way between that
   model's versions (Fable 5.1, Fable 5.2), by Claude Code's use of each since that week began.
-  Either turns orange or red as a whole when it needs attention.
+  Either turns orange or red as a whole when it needs attention. Rest the mouse on either for
+  the split in figures: each part's share of the bar's percent, largest first, to a hundredth,
+  adding up to the percent the bar shows. It is there when the bar is orange or red too. The
+  session and `extra` bars have no such tip.
 - **Surfaces.** The last line says where the week's use went by surface (`used in claude code
   90% · chats 6% · cowork 4%`); those are shares of what you used, not of a limit.
 

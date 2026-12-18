@@ -1,10 +1,12 @@
 """A day's bar in the usage table says how much, and the tip under the mouse says of what: each
 model's part of the day in the measure on show, to the last token. The scanner keeps every
 measure by model for that, the day rows carry the tip, and the panel shows the one the mouse
-is on, including when the text changes or scrolls under a mouse that stays where it is."""
+is on, including when the text changes or scrolls under a mouse that stays where it is.
+The week bars have tips too: what the week's percent, or a model's week's, is made of."""
 import asyncio
 import json
 import re
+import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
@@ -12,6 +14,7 @@ import pytest
 from textual.widgets import Tooltip
 
 import main
+from limits import LimitsReport, Window
 from usage import BY_MODEL, DayUsage, UsageScanner, message_weight
 
 MEASURES = [key for key, _, _ in main.USAGE_METRICS]
@@ -136,10 +139,12 @@ NOW = datetime(2026, 11, 4, 7, 0, tzinfo=timezone.utc).timestamp()
 
 
 class Scanner:
-    """Fourteen days ending today: fable and opus at work on all but two of them."""
+    """Fourteen days ending today: fable and opus at work on all but two of them. `split` is
+    each project's weight by model since a week began; without one it is all the days'."""
     scanned_once = True
 
-    def __init__(self):
+    def __init__(self, split=None):
+        self.split = split
         today = datetime.fromtimestamp(NOW).date()
         self.days = []
         for i in range(14):
@@ -158,6 +163,8 @@ class Scanner:
         return c.most_common()
 
     def project_split(self, since):
+        if self.split is not None:
+            return self.split
         return {"acme/a": sum((d.weight_by_model for d in self.days), Counter())}
 
 
@@ -206,11 +213,9 @@ def test_each_day_with_use_carries_its_tip_across_its_whole_row_and_nothing_else
 
 
 def test_with_a_week_to_measure_against_the_tip_is_in_the_bars_own_percent(monkeypatch):
-    from limits import LimitsReport, Window
     monkeypatch.setattr(main, "_model_slot", {})
-    reset = datetime(2026, 11, 7, 7, 0, tzinfo=timezone.utc)
-    report = LimitsReport((Window("weekly_all:", "week", 34.0, reset, 7 * 86400),), "ultra", NOW, "", ())
-    days = [r for r in _row_tips(main.usage_text(Scanner(), 0, 48, report, True, now=NOW)) if r[1]]
+    days = [r for r in _row_tips(main.usage_text(Scanner(), 0, 48, _limits(WEEK, surfaces=()), True, now=NOW))
+            if r[1] and not r[0].startswith("week")]
     [tip] = days[-1][1]
     lines = _plain(tip)
     assert lines[1] == "est. % of weekly limit"
@@ -230,6 +235,118 @@ def test_drawing_the_same_days_again_is_no_change(monkeypatch):
     other.days[-1].out_by_model["fable-5-2"] -= 1                # the same bar, made of something else
     changed = main.usage_text(other, 1, 48, None, False, now=NOW)
     assert changed.plain == first.plain and main._looks(changed) != main._looks(first)
+
+
+# ---- the week bars ---------------------------------------------------------------------------
+RESET = datetime(2026, 11, 7, 7, 0, tzinfo=timezone.utc)
+WEEK = Window("weekly_all:", "week", 34.0, RESET, 7 * 86400)
+FABLE_WEEK = Window("weekly_scoped:Fable", "week · fable", 20.0, RESET + timedelta(days=1), 7 * 86400)
+SESSION = Window("session:", "session", 12.0, datetime(2026, 11, 4, 9, 0, tzinfo=timezone.utc), 5 * 3600)
+EXTRA = Window("extra_usage", "extra", 10.0, None)
+
+
+def _limits(*windows, surfaces=(("claude code", 98.0), ("chats", 1.0), ("cowork", 1.0))):
+    return LimitsReport(tuple(windows), "ultra", NOW, "", tuple(surfaces))
+
+
+def test_the_weeks_tip_is_its_percent_by_model_with_chats_and_cowork(monkeypatch):
+    monkeypatch.setattr(main, "_model_slot", {})
+    scan = Scanner(split={"acme/a": Counter({"opus-5-5": 3.0, "fable-5-2": 5.0}),
+                          "acme/b": Counter({"fable-5-2": 1.0, "haiku-5-5": 1.0})})
+    rep = _limits(SESSION, WEEK, EXTRA)
+    tips = main.week_tips(scan, rep, True, now=NOW)
+    assert list(tips) == ["week"]                                # the session has no split, the spend no figures
+    lines = _plain(tips["week"])
+    assert lines == ["week",
+                     "est. % of weekly limit",
+                     "█ fable-5-2  19.99%",                      # six tenths of Claude Code's 33.32
+                     "▓ opus-5-5   10.00%",
+                     "· haiku-5-5   3.33%",
+                     "█ chats       0.34%",                      # 1% of the week's use each, as the project graph has them
+                     "█ cowork      0.34%",
+                     "  total      34.00%"]
+    swatches = [line[0] for line in tips["week"][2:7]]
+    assert swatches == [main.MODEL_SLOTS[0][::-1], main.MODEL_SLOTS[1][::-1], main.MODEL_OTHER[::-1],
+                        main.SURFACE_BAR[::-1], main.SURFACE_BAR[::-1]]
+    assert sum(_pct(line.split()[2]) for line in lines[2:7]) == pytest.approx(34.0, abs=0.011)
+    # it is the split the bar is drawn from: the same parts, as shares of the fill
+    drawn = main.week_parts(scan, rep, True, now=NOW)
+    assert [round(share * 34.0, 2) for _, _, share in drawn] == [19.99, 10.0, 3.33, 0.68]
+    assert all(len(line) <= main.TIP_W for line in lines) and "$" not in "".join(lines)
+
+
+def test_a_models_week_has_its_versions_in_its_tip(monkeypatch):
+    monkeypatch.setattr(main, "_model_slot", {})
+    scan = Scanner(split={"acme/a": Counter({"fable-5-2": 6.0, "opus-5-5": 9.0}),
+                          "acme/b": Counter({"fable-5-1": 3.0, "fable-5": 1.0, "fabled-1": 4.0})})
+    rep = _limits(WEEK, FABLE_WEEK)
+    tips = main.week_tips(scan, rep, True, now=NOW)
+    assert list(tips) == ["week", "week · fable"]
+    assert _plain(tips["week · fable"]) == ["week · fable",
+                                            "est. % of its weekly limit",
+                                            "█ fable-5-2  12.00%",
+                                            "· fable-5-1   6.00%",       # opus and fabled-1 are not Fable
+                                            "· fable-5     2.00%",
+                                            "  total      20.00%"]
+    drawn = main.scoped_week_parts(scan, rep, True, now=NOW)["week · fable"]
+    assert [round(share * 20.0, 2) for _, _, share in drawn] == [12.0, 6.0, 2.0]
+
+
+def test_a_bar_with_nothing_to_split_has_no_tip(monkeypatch):
+    monkeypatch.setattr(main, "_model_slot", {})
+    rep = _limits(SESSION, WEEK, FABLE_WEEK, EXTRA)
+    assert list(main.week_tips(Scanner(), rep, True, now=NOW)) == ["week", "week · fable"]
+    assert main.week_tips(Scanner(), rep, False, now=NOW) == {}                         # plan limits off
+    assert main.week_tips(Scanner(), None, True, now=NOW) == {}                         # no reading yet
+    assert main.week_tips(Scanner(), rep, True, now=RESET.timestamp() + 2 * 86400) == {}    # both have reset since
+    assert list(main.week_tips(Scanner(), rep, True, now=RESET.timestamp() + 60)) == ["week · fable"]
+    assert main.week_tips(Scanner(split={}), rep, True, now=NOW) == {}                  # nothing done in Claude Code
+    opus_only = Scanner(split={"acme/a": Counter({"opus-5-5": 1.0})})
+    assert list(main.week_tips(opus_only, rep, True, now=NOW)) == ["week"]              # no Fable to split
+    zero = _limits(Window("weekly_all:", "week", 0.0, RESET, 7 * 86400))
+    assert main.week_tips(Scanner(), zero, True, now=NOW) == {}                         # a week that still reads 0%
+
+
+def _limit_rows(text):
+    rows = {}
+    for line, tips, covered in _row_tips(text):
+        for label in ("session", "week · fable", "week", "extra"):
+            if line.startswith(label + " "):
+                rows.setdefault(label, (line, tips, covered))
+                break
+    return rows
+
+
+def test_the_week_rows_carry_their_tips_and_the_session_and_spend_rows_none(monkeypatch):
+    monkeypatch.setattr(main, "_model_slot", {})
+    text = main.usage_text(Scanner(), 0, 48, _limits(SESSION, WEEK, FABLE_WEEK, EXTRA), True, now=NOW)
+    rows = _limit_rows(text)
+    assert set(rows) == {"session", "week", "week · fable", "extra"}
+    for label in ("week", "week · fable"):
+        line, [tip], covered = rows[label]
+        assert covered and _plain(tip)[0] == label               # the label, the bar, the percent, the time left
+    assert _plain(next(iter(rows["week"][1])))[-1] == "  total      34.00%"
+    assert not rows["session"][1] and not rows["extra"][1]
+    assert sum(1 for _, tips, _ in _row_tips(text) if tips) == 2 + 12        # and the days' own
+
+
+def test_a_week_bar_drawn_whole_because_it_needs_attention_still_has_its_tip(monkeypatch):
+    monkeypatch.setattr(main, "_model_slot", {})
+    hot = Window("weekly_all:", "week", 92.0, RESET, 7 * 86400)
+    text = main.usage_text(Scanner(), 0, 48, _limits(hot), True, now=NOW)
+    start = text.plain.index("\nweek ") + 1
+    end = text.plain.index("\n", start)
+    on_row = {sp.style for sp in text.spans if isinstance(sp.style, str) and sp.start < end and sp.end > start}
+    assert main.LIMIT_OVER in on_row and main.MODEL_SLOTS[0][0] not in on_row            # one red bar
+    _, [tip], covered = _limit_rows(text)["week"]
+    assert covered and _plain(tip)[-1] == "  total      92.00%" and _plain(tip)[2].startswith("█ fable-5-2 ")
+
+
+def test_drawing_the_same_week_again_is_no_change(monkeypatch):
+    monkeypatch.setattr(main, "_model_slot", {})
+    rep = _limits(SESSION, WEEK, FABLE_WEEK, EXTRA)
+    first, again = (main.usage_text(Scanner(), 0, 48, rep, True, now=NOW) for _ in range(2))
+    assert main._looks(first) == main._looks(again)
 
 
 # ---- under the mouse -------------------------------------------------------------------------
@@ -333,4 +450,26 @@ def test_the_other_tooltips_are_as_they_were(monkeypatch):
         await _rest(pilot, fleet, 2, 0)
         assert _shown(app)[0].startswith("0 agent sessions")
         assert not isinstance(fleet, main.TipText) and not isinstance(app.query_one("#projects"), main.TipText)
+    _app(monkeypatch, (150, 60), steps)
+
+
+def test_a_week_bar_answers_the_mouse_too(monkeypatch):
+    monkeypatch.setattr(main.AgentFarm, "fetch_limits", lambda self: None)       # nothing is asked of Anthropic
+
+    async def steps(app, pilot, body, rows, days):
+        reset = datetime.now(timezone.utc) + timedelta(days=3)
+        app.usage.project_split = lambda since: {"acme/a": Counter({"fable-5-2": 30.0, "opus-5-5": 10.0})}
+        app.limits._report = LimitsReport((Window("session:", "session", 12.0, reset, 5 * 3600),
+                                           Window("weekly_all:", "week", 34.0, reset, 7 * 86400)),
+                                          "ultra", time.time(), "", (("claude code", 100.0),))
+        app.settings.show_limits = True
+        app.render_usage()
+        await pilot.pause(0.3)
+        lines = body.content.plain.splitlines()
+        week = next(k for k, line in enumerate(lines) if line.startswith("week "))
+        await _rest(pilot, body, 20, week)
+        assert _shown(app) == ["week", "est. % of weekly limit",
+                               "█ fable-5-2  25.50%", "▓ opus-5-5    8.50%", "  total      34.00%"]
+        await _rest(pilot, body, 20, week - 1)                   # the session's bar has nothing to say
+        assert _shown(app) is None
     _app(monkeypatch, (150, 60), steps)
