@@ -427,6 +427,11 @@ between them. Bars take the model colors from the output-by-model bar. To name a
 agent-farm reads the origin remote from its `.git/config` and keeps only the owner and repo;
 the row shows the repo's name.
 
+Rest the mouse on a project for its percent by model, largest first and to a hundredth,
+adding up to the row's percent, under the project's name in full (its row cuts a long one
+short). The row of the remaining projects gives their models together. Chats and Cowork name
+no model, so their rows have no tip.
+
 The split is an estimate. Anthropic reports the week's total and its shares by surface but
 not by project, so agent-farm divides Claude Code's share by what each message's tokens are
 worth relative to the others, using the list rates of its model (a model released after

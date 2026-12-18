@@ -41,11 +41,12 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
+from textual.errors import NoWidget
 from textual.message import Message
 from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import (Button, Footer, Input, Label, RadioButton, RadioSet, Static, Switch,
-                             Tree)
+                             Tooltip, Tree)
 from textual.widgets.tree import TreeNode
 
 from collector import (Agent, Collector, ErrorCounter, Instance, Shell, clean_text,
@@ -316,6 +317,7 @@ def projects_text(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool
     # the models keep their order and look from the output-by-model bar, which names only a few
     look, order = _model_look([(m, n) for m, n in scanner.model_split(USAGE_DAYS) if n > 0])
     for label, (_, parts, pct) in zip(labels, rows):
+        row = len(t)
         t.append(f"{(label[:label_w - 1] + '…') if len(label) > label_w else label:<{label_w}} ", style="dim")
         cells = pct * bar_w / total
         if parts is None:
@@ -324,7 +326,12 @@ def projects_text(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool
             size = sum(parts.values()) or 1.0
             bars = [(*look(m), cells * n / size) for m, n in sorted(parts.items(), key=lambda kv: order(kv[0]))]
         t.append_text(_stack_cells(bars, bar_w))
-        t.append(f" {_project_value(pct):>6}\n")
+        t.append(f" {_project_value(pct):>6}")
+        # a project's row says its models under the mouse; chats and Cowork have none to name
+        tip = project_tip(label, WEEK_TIP if week else LAST_7_DAYS_TIP, parts, pct, look) if parts else None
+        if tip:
+            t.stylize(Style(meta={"tip": tip}), row, len(t))
+        t.append("\n")
     return t
 
 
@@ -427,23 +434,56 @@ def tip_text(tip: Tip) -> Text:
 
 class TipText(StillText):
     """A text whose rows say more under the mouse: the tip on the row the mouse is on is this
-    widget's tooltip, which Textual shows once the mouse has been still for half a second. The
-    mouse can also stay where it is while the text changes or scrolls under it, so this looks
-    again after every layout: a tip left up is still the tip of the row it points at."""
+    widget's tooltip, which Textual shows once the mouse has been still for half a second.
+
+    Textual's tooltips are made for one per widget, and three things a list of rows needs are
+    seen to here. The mouse can stay where it is while the text changes or scrolls under it, so
+    this looks again after every layout: a tip left up is still the tip of the row it points
+    at. A move takes a shown tooltip away without a wait for the next being started, so a mouse
+    that goes one cell to another row (a terminal sends one move for that) would get no tip
+    until it moved again: `_nudge` has Textual take the mouse as newly come. And a tooltip sits
+    on the row under the mouse's, so a mouse that comes down a row is on the tip itself: the
+    tip goes at once, as at any other move, and the row it covered is nudged for."""
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._tip: Tip | None = None
+        self._nudged: tuple[int, int] | None = None       # where the mouse was when last nudged for
 
     def on_mount(self) -> None:
         self.screen.screen_layout_refresh_signal.subscribe(self, self._look_again)
 
     def on_mouse_move(self, event: events.MouseMove) -> None:
         self._offer(event.style)
+        if self._tip and not event.button:                # not in the middle of a drag
+            self._nudge()
+
+    def on_leave(self, event: events.Leave) -> None:
+        self._nudged = None
+        over = self.app.mouse_over
+        if isinstance(over, Tooltip) and over.display:    # onto the tip: _look_again sees what is under it
+            over.display = False
 
     def _look_again(self, _screen=None) -> None:
-        if self.app.mouse_over is self:
+        over = self.app.mouse_over
+        if over is self:
             self._offer(self.screen.get_style_at(*self.app.mouse_position))
+        elif isinstance(over, Tooltip) and not over.display and self._under_mouse():
+            self._nudge()                                 # the tip the mouse was on has gone from over this
+
+    def _under_mouse(self) -> bool:
+        try:
+            return self.screen.get_widget_at(*self.app.mouse_position)[0] is self
+        except NoWidget:
+            return False
+
+    def _nudge(self) -> None:
+        """Tell Textual the mouse has moved to where it is, once for each place: the move comes
+        back here like any other, and must not be answered with another."""
+        x, y = at = tuple(self.app.mouse_position)
+        if at != self._nudged:
+            self._nudged = at
+            self.app.post_message(events.MouseMove(None, x, y, 0, 0, 0, False, False, False, screen_x=x, screen_y=y))
 
     def _offer(self, style: Style) -> None:
         tip = style.meta.get("tip")
@@ -1584,6 +1624,7 @@ def _tip(title: str, label: str, rows: list[tuple[str, tuple[str, str], str, str
     share_w = max(len(r[3]) for r in rows)
     # swatch, space, name, two spaces, figure and, with shares, two more and the share
     name_w = min(max(len(n) for n in names + ["total"]), TIP_W - 4 - fig_w - (2 + share_w if share_w else 0))
+    title = title if len(title) <= TIP_W else _fit_name(title, TIP_W)
     lines: list[tuple[tuple[str, str], ...]] = [((title, "bold"),), ((label, "dim"),)]
     for name, (_, (hue, glyph), figure, share) in zip(names, rows):
         row = f" {_fit_name(name, name_w)}  {figure:>{fig_w}}"
@@ -1612,6 +1653,7 @@ def day_tip(day: DayUsage, key: str, label: str, scale: float | None, look) -> T
 
 
 WEEK_TIP, MODEL_WEEK_TIP = "est. % of weekly limit", "est. % of its weekly limit"
+LAST_7_DAYS_TIP = "est. % of use · last 7 days"       # the project graph without a week to measure against
 
 
 def week_tips(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool,
@@ -1633,6 +1675,18 @@ def week_tips(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool,
             rows = [(name, look, _fine_pct(share * w.used_pct), "") for name, look, share in sorted(parts, key=lambda r: -r[2])]
             tips[w.label] = _tip(w.label, label, rows, _fine_pct(w.used_pct))
     return tips
+
+
+def project_tip(name: str, label: str, weights: Counter, pct: float, look) -> Tip | None:
+    """What a project's bar is made of: the project's percent by model, largest first and to a
+    hundredth, as a week bar's tip gives the week's. `weights` are what its messages on each
+    model were worth, which is how the bar is split, and `name` is the project's in full: its
+    row cuts a long one short. None for a project with nothing to split."""
+    parts = [(m, n) for m, n in weights.most_common() if n > 0]
+    if not parts:
+        return None
+    size = sum(n for _, n in parts)
+    return _tip(name, label, [(m, look(m), _fine_pct(pct * n / size), "") for m, n in parts], _fine_pct(pct))
 
 
 def usage_text(scanner: UsageScanner, metric_idx: int, width: int,
@@ -2180,7 +2234,7 @@ class AgentFarm(App):
                     band.styles.height = GRANGE_ROWS
                     band.tooltip = GRANGE_TIP
                     yield band
-                    yield StillText("", id="projects")
+                    yield TipText("", id="projects")
                 with WheelScroll(id="usage-scroll"):
                     yield TipText("", id="usage-body")
         yield Footer()

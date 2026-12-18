@@ -2,7 +2,8 @@
 model's part of the day in the measure on show, to the last token. The scanner keeps every
 measure by model for that, the day rows carry the tip, and the panel shows the one the mouse
 is on, including when the text changes or scrolls under a mouse that stays where it is.
-The week bars have tips too: what the week's percent, or a model's week's, is made of."""
+The week bars have tips too: what the week's percent, or a model's week's, is made of. So do
+the rows of the project graph: a project's percent by model."""
 import asyncio
 import json
 import re
@@ -11,6 +12,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from textual.geometry import Offset
 from textual.widgets import Tooltip
 
 import main
@@ -349,6 +351,81 @@ def test_drawing_the_same_week_again_is_no_change(monkeypatch):
     assert main._looks(first) == main._looks(again)
 
 
+# ---- the project graph -----------------------------------------------------------------------
+BILLING = {"acme/app_billing": Counter({"opus-5-5": 200.0, "fable-5-2": 600.0}),
+           "acme/app_shipper": Counter({"fable-5-2": 200.0})}
+
+
+def _project_rows(text):
+    return {line.split()[0]: (line, tips, covered) for line, tips, covered in _row_tips(text)[1:] if line}
+
+
+def test_a_projects_row_says_its_percent_by_model(monkeypatch):
+    monkeypatch.setattr(main, "_model_slot", {})
+    text = main.projects_text(Scanner(split=BILLING), _limits(WEEK), True, 48, now=NOW)
+    assert not _row_tips(text)[0][1]                             # the title says nothing more
+    rows = _project_rows(text)
+    assert list(rows) == ["app_billing", "app_shipper", "chats", "cowork"]
+    line, [tip], covered = rows["app_billing"]
+    assert covered and line.endswith(" 26.7%")                   # eight tenths of Claude Code's 33.32
+    assert _plain(tip) == ["app_billing",
+                           "est. % of weekly limit",
+                           "█ fable-5-2  19.99%",
+                           "▓ opus-5-5    6.66%",
+                           "  total      26.66%"]
+    assert [ln[0] for ln in tip[2:4]] == [main.MODEL_SLOTS[0][::-1], main.MODEL_SLOTS[1][::-1]]     # the bar's own
+    [alone] = rows["app_shipper"][1]
+    assert _plain(alone) == ["app_shipper", "est. % of weekly limit", "█ fable-5-2  6.66%"]
+    assert not rows["chats"][1] and not rows["cowork"][1]        # a surface names no model
+
+
+def test_without_a_week_a_projects_tip_is_in_percent_of_the_last_7_days(monkeypatch):
+    monkeypatch.setattr(main, "_model_slot", {})
+    text = main.projects_text(Scanner(split=BILLING), _limits(WEEK), False, 48, now=NOW)
+    line, [tip], covered = _project_rows(text)["app_billing"]
+    assert covered and line.endswith(" 80.0%")
+    assert _plain(tip) == ["app_billing",
+                           "est. % of use · last 7 days",
+                           "█ fable-5-2  60.00%",
+                           "▓ opus-5-5   20.00%",
+                           "  total      80.00%"]
+
+
+def test_the_row_of_the_small_projects_says_their_models_together(monkeypatch):
+    monkeypatch.setattr(main, "_model_slot", {})
+    many = {f"acme/p{i}": Counter({"fable-5-2": 90.0 - i, "opus-5-5": 10.0}) for i in range(9)}
+    text = main.projects_text(Scanner(split=many), None, False, 48, now=NOW)
+    [(line, [tip], covered)] = [r for r in _row_tips(text) if r[0].startswith("4 more projects")]
+    lines = _plain(tip)
+    assert covered and lines[0] == "4 more projects" and lines[1] == "est. % of use · last 7 days"
+    worth = sum(sum(c.values()) for c in many.values())
+    rest = sum((c for c in list(many.values())[5:]), Counter())
+    assert [_pct(ln.split()[2]) for ln in lines[2:4]] == [round(100 * rest[m] / worth, 2) for m in ("fable-5-2", "opus-5-5")]
+    assert _pct(lines[4].split()[1]) == pytest.approx(_pct(line.split()[-1]), abs=0.051)
+
+
+def test_a_projects_tip_has_its_name_in_full_and_still_fits(monkeypatch):
+    monkeypatch.setattr(main, "_model_slot", {})
+    names = {"acme/app_billing_checkout": Counter({"fable-5-2": 3.0}),            # longer than its column
+             "acme/a-repo-with-a-name-that-goes-on-well-past-any-tooltip": Counter({"fable-5-2": 1.0}),
+             "acme/odd\x1b[31m\x07name": Counter({"fable-5-2": 1.0})}
+    text = main.projects_text(Scanner(split=names), None, False, 48, now=NOW)
+    tips = {line.split()[0]: _plain(next(iter(tips))) for line, tips, _ in _row_tips(text)[1:] if tips}
+    cut, longer, odd = sorted(tips, key=lambda row: -len(tips[row][0].rstrip("\n")))[1], None, "odd[31mname"
+    assert cut.startswith("app_billing_") and cut.endswith("…") and tips[cut][0] == "app_billing_checkout"
+    [longer] = [row for row in tips if row.startswith("a-repo-with-")]
+    long = tips[longer][0]
+    assert len(long) == main.TIP_W and long.startswith("a-repo-with") and long.endswith("any-tooltip") and "…" in long
+    assert tips[odd][0] == odd                                   # made safe to draw, as its row is
+    assert all(len(line) <= main.TIP_W for lines in tips.values() for line in lines)
+
+
+def test_drawing_the_same_projects_again_is_no_change(monkeypatch):
+    monkeypatch.setattr(main, "_model_slot", {})
+    first, again = (main.projects_text(Scanner(split=BILLING), _limits(WEEK), True, 48, now=NOW) for _ in range(2))
+    assert main._looks(first) == main._looks(again)
+
+
 # ---- under the mouse -------------------------------------------------------------------------
 def _app(monkeypatch, size, steps):
     monkeypatch.setattr(main, "_model_slot", {})                 # the models' looks start afresh
@@ -449,7 +526,7 @@ def test_the_other_tooltips_are_as_they_were(monkeypatch):
         assert _shown(app)[1] == "output tokens"
         await _rest(pilot, fleet, 2, 0)
         assert _shown(app)[0].startswith("0 agent sessions")
-        assert not isinstance(fleet, main.TipText) and not isinstance(app.query_one("#projects"), main.TipText)
+        assert not isinstance(fleet, main.TipText) and not isinstance(app.query_one("#grange-chart"), main.TipText)
     _app(monkeypatch, (150, 60), steps)
 
 
@@ -472,4 +549,82 @@ def test_a_week_bar_answers_the_mouse_too(monkeypatch):
                                "█ fable-5-2  25.50%", "▓ opus-5-5    8.50%", "  total      34.00%"]
         await _rest(pilot, body, 20, week - 1)                   # the session's bar has nothing to say
         assert _shown(app) is None
+    _app(monkeypatch, (150, 60), steps)
+
+
+def test_a_projects_row_answers_the_mouse_too(monkeypatch):
+    async def steps(app, pilot, body, rows, days):
+        app.usage.project_split = lambda since: BILLING
+        app.action_toggle_projects()
+        await pilot.pause(0.3)
+        graph = app.query_one("#projects", main.TipText)
+        lines = graph.content.plain.splitlines()
+        assert lines[0] == "Projects · last 7 days · % of use" and lines[1].startswith("app_billing ")
+        top = 1                                                  # the line over the graph is its first row
+        await _rest(pilot, graph, 20, top + 1)
+        assert _shown(app) == ["app_billing", "est. % of use · last 7 days",
+                               "█ fable-5-2  60.00%", "▓ opus-5-5   20.00%", "  total      80.00%"]
+        await _rest(pilot, graph, 20, top + 2)
+        assert _shown(app) == ["app_shipper", "est. % of use · last 7 days", "█ fable-5-2  20.00%"]
+        await _rest(pilot, graph, 20, top)                       # the graph's title
+        assert _shown(app) is None
+        app.usage.project_split = lambda since: {"acme/app_billing": Counter({"opus-5-5": 1.0})}
+        await _rest(pilot, graph, 20, top + 1)
+        assert _shown(app)[2] == "█ fable-5-2  60.00%"           # as last drawn
+        app.render_usage()                                       # and the next drawing, under a mouse at rest
+        await pilot.pause(0.3)
+        assert _shown(app) == ["app_billing", "est. % of use · last 7 days", "▓ opus-5-5  100.00%"]
+    _app(monkeypatch, (150, 60), steps)
+
+
+async def _step(pilot, widget, x, y):
+    """One move of the mouse and no more: what a terminal sends when it crosses into one cell."""
+    await pilot.hover(widget, offset=(x, y))
+    await pilot.pause(main.AgentFarm.TOOLTIP_DELAY + 0.4)
+
+
+def test_going_from_row_to_row_one_cell_at_a_time_brings_each_rows_tip(monkeypatch):
+    """Textual puts a tooltip on the row under the mouse's, and takes it away at a move without
+    looking for the next: a mouse that came down one row would be on the tip itself, and one
+    that went up one would have no tip until it moved again."""
+    def title(day):
+        return f"{datetime.strptime(day.date, '%Y-%m-%d'):%a %b %d}"
+
+    async def steps(app, pilot, body, rows, days):
+        told, post = [], app.post_message                        # the moves the panel adds of its own
+
+        def counted(message):
+            if isinstance(message, main.events.MouseMove) and not message._forwarded:    # not one on its way up
+                told.append(message)
+            return post(message)
+        app.post_message = counted
+        tip = app.screen.get_child_by_type(Tooltip)
+        await _rest(pilot, body, 20, rows[2])
+        assert _shown(app)[0] == title(days[2])
+        assert tip.region.y == body.region.y + rows[3]           # the tip covers the next day's row
+        told.clear()
+        await _step(pilot, body, 20, rows[3])                    # down, onto the tip
+        assert _shown(app)[0] == title(days[3])
+        await _step(pilot, body, 20, rows[4])
+        assert _shown(app)[0] == title(days[4])
+        await _step(pilot, body, 20, rows[3])                    # up
+        assert _shown(app)[0] == title(days[3])
+        await _step(pilot, body, 21, rows[3])                    # along the row
+        assert _shown(app)[0] == title(days[3])
+        assert len(told) == 4                                    # one for each, and none in answer to its own
+        await _step(pilot, body, 21, rows[1])                    # a day with no use: nothing to say
+        assert _shown(app) is None and len(told) == 4
+        await _step(pilot, body, 21, rows[0])
+        assert _shown(app)[0] == title(days[0]) and len(told) == 5
+        days[0].out_by_model["opus-5-5"] += 1                    # drawn again under a mouse at rest
+        days[0].out_tokens += 1
+        app.usage._publish()
+        app.render_usage()
+        await pilot.pause(0.4)
+        assert _shown(app)[-1] == "  total      1,322" and len(told) == 5
+        x, y = body.region.x + 22, body.region.y + rows[0]       # a drag, selecting text, is left alone
+        app.mouse_position = Offset(x, y)
+        app.screen._forward_event(main.events.MouseMove(None, x, y, 1, 0, 1, False, False, False, screen_x=x, screen_y=y))
+        await pilot.pause(0.2)
+        assert len(told) == 5
     _app(monkeypatch, (150, 60), steps)
