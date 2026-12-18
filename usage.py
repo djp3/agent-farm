@@ -152,11 +152,28 @@ class DayUsage:
     cost_usd: float = 0.0
     weight: float = 0.0             # what its messages were worth (message_weight), for limit use
     sessions: set = field(default_factory=set)
+    # Each measure by model, for what a day's bar is made of. The parts add up to the measure.
     out_by_model: Counter = field(default_factory=Counter)
+    in_by_model: Counter = field(default_factory=Counter)
+    messages_by_model: Counter = field(default_factory=Counter)
+    weight_by_model: Counter = field(default_factory=Counter)
 
     @property
     def session_count(self) -> int:
         return len(self.sessions)
+
+    def by_model(self, measure: str) -> Counter:
+        """A measure ("out_tokens", "in_tokens", "messages", "weight") split by model."""
+        return getattr(self, BY_MODEL[measure])
+
+    def copy(self) -> "DayUsage":
+        """A day that shares nothing with this one, for a reader on another thread."""
+        return replace(self, sessions=set(self.sessions),
+                       **{name: Counter(getattr(self, name)) for name in BY_MODEL.values()})
+
+
+BY_MODEL = {"out_tokens": "out_by_model", "in_tokens": "in_by_model",
+            "messages": "messages_by_model", "weight": "weight_by_model"}
 
 
 @dataclass
@@ -244,8 +261,7 @@ class UsageScanner:
 
     def _publish(self) -> None:
         """Replace the readable snapshot with independent copies of the working tallies."""
-        frozen = {date: replace(d, sessions=set(d.sessions), out_by_model=Counter(d.out_by_model))
-                  for date, d in self.days.items()}
+        frozen = {date: d.copy() for date, d in self.days.items()}
         oldest = int(time.time() // 3600) - WINDOW_DAYS * 24
         self._hours = {h: c for h, c in self._hours.items() if h >= oldest}
         hours = {h: Counter(c) for h, c in self._hours.items()}
@@ -461,8 +477,11 @@ class UsageScanner:
                 d.messages += 1
                 model = (msg.get("model") or "?").replace("claude-", "")
                 d.out_by_model[model] += out
+                d.in_by_model[model] += inp + cr + cw
+                d.messages_by_model[model] += 1
                 worth = message_weight(model, usage)
                 d.weight += worth
+                d.weight_by_model[model] += worth
                 if st.session_id:
                     d.sessions.add(st.session_id)
                 at = _epoch(ts)

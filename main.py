@@ -390,6 +390,50 @@ class StillText(Static):
         super().update(content, layout=layout)
 
 
+# A tip is what a row of a graph says while the mouse rests on it: the figures its bar is drawn
+# from. The text marks the row's cells with it (in a style's meta, as a click target is marked),
+# and TipText shows the one under the mouse. It is lines of (words, style): plain enough for a
+# style to carry, and the same from one drawing to the next, so StillText sees no change in it.
+Tip = tuple[tuple[tuple[str, str], ...], ...]
+TIP_W = 36              # a tooltip's room for words: Textual's is at most 40 wide, padded 2 a side
+
+
+def tip_text(tip: Tip) -> Text:
+    t = Text()
+    for k, line in enumerate(tip):
+        t.append("\n" if k else "")
+        for words, style in line:
+            t.append(words, style=style)
+    return t
+
+
+class TipText(StillText):
+    """A text whose rows say more under the mouse: the tip on the row the mouse is on is this
+    widget's tooltip, which Textual shows once the mouse has been still for half a second. The
+    mouse can also stay where it is while the text changes or scrolls under it, so this looks
+    again after every layout: a tip left up is still the tip of the row it points at."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._tip: Tip | None = None
+
+    def on_mount(self) -> None:
+        self.screen.screen_layout_refresh_signal.subscribe(self, self._look_again)
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        self._offer(event.style)
+
+    def _look_again(self, _screen=None) -> None:
+        if self.app.mouse_over is self:
+            self._offer(self.screen.get_style_at(*self.app.mouse_position))
+
+    def _offer(self, style: Style) -> None:
+        tip = style.meta.get("tip")
+        if tip != self._tip:
+            self._tip = tip
+            self.tooltip = tip_text(tip) if tip else None
+
+
 class AgentTree(Tree):
     """One icon per row, in the row's state color. Agents get triangles, filled ▶ / ▼ when
     the row has children to fold and hollow ▷ when it has none; a shell, which never has
@@ -1495,6 +1539,52 @@ def _hatched_bar(frac: float, width: int, glyph: str) -> str:
     return (glyph * cells).ljust(width)
 
 
+def _whole(n: float) -> str:
+    return f"{round(n):,}"
+
+
+def _fine_pct(pct: float) -> str:
+    return "<0.01%" if 0 < pct < 0.005 else f"{pct:.2f}%"
+
+
+def _share(part: float, whole: float) -> str:
+    pct = 100 * part / whole if whole else 0.0
+    return f"{'<1' if 0 < pct < 0.5 else f'{pct:.0f}'}%"
+
+
+def day_tip(day: DayUsage, key: str, label: str, scale: float | None, look) -> Tip | None:
+    """What a day's bar is drawn from, by model: each model's part of the day's measure, largest
+    first, under the day and the measure, and then the day's whole when there is more than one.
+    A count is given to the last digit, with its share of the day. Limit use is a percent as it
+    is: `scale` takes a weight to it, and it is given to a hundredth, which is finer than the
+    estimate is good for but lets the parts be added up. `look` is a model's (hue, glyph) in
+    the output-by-model bar, for its swatch. None for a day with nothing to split."""
+    parts = [(m, n) for m, n in day.by_model(key).most_common() if n > 0]
+    if not parts:
+        return None
+    whole = getattr(day, key)
+    if scale is None:
+        figures, shares = [_whole(n) for _, n in parts], [_share(n, whole) for _, n in parts]
+        total = _whole(whole)
+    else:
+        figures, shares = [_fine_pct(n * scale) for _, n in parts], []
+        total = _fine_pct(whole * scale)
+    names = [clean_text(m) or "?" for m, _ in parts]
+    fig_w = max(len(f) for f in figures + [total])
+    share_w = max((len(s) for s in shares), default=0)
+    # swatch, space, name, two spaces, figure and, for a count, two more and its share
+    name_w = min(max(len(n) for n in names + ["total"]), TIP_W - 4 - fig_w - (2 + share_w if shares else 0))
+    lines: list[tuple[tuple[str, str], ...]] = [
+        ((f"{datetime.strptime(day.date, '%Y-%m-%d'):%a %b %d}", "bold"),), ((label, "dim"),)]
+    for k, ((model, _), name) in enumerate(zip(parts, names)):
+        hue, glyph = look(model)
+        row = f" {_fit_name(name, name_w)}  {figures[k]:>{fig_w}}"
+        lines.append(((glyph, hue), (row + (f"  {shares[k]:>{share_w}}" if shares else ""), "")))
+    if len(parts) > 1:
+        lines.append(((f"  {'total':<{name_w}}  {total:>{fig_w}}", "bold"),))
+    return tuple(lines)
+
+
 def usage_text(scanner: UsageScanner, metric_idx: int, width: int,
                limits: LimitsReport | None = None, limits_on: bool = False, polling: bool = True,
                now: float | None = None) -> Text:
@@ -1552,12 +1642,14 @@ def usage_text(scanner: UsageScanner, metric_idx: int, width: int,
     t.append(f"{col:>{val_w}}\n", style="dim")
 
     prev_month = None
+    look, _ = _model_look(split)
     for d, v in zip(days, vals):
         dt = datetime.strptime(d.date, "%Y-%m-%d")
         is_today = d is today
         is_max = v == mx and v > 0
         lab = f"{dt:%a %b %d}" if dt.month != prev_month else f"{dt:%a}     {dt:%d}"
         prev_month = dt.month
+        row = len(t)
         t.append(f"{lab:<{label_w}} ", style="bold" if is_today else "dim")
         back = min(2, weeks_back(d))
         if v and back:
@@ -1567,7 +1659,12 @@ def usage_text(scanner: UsageScanner, metric_idx: int, width: int,
         else:
             t.append("·".ljust(bar_w), style="dim")
         # recessed values: only today and the window maximum carry full ink
-        t.append(f"{shown(v):>{val_w}}\n", style="bold" if (is_today or is_max) else "dim")
+        t.append(f"{shown(v):>{val_w}}", style="bold" if (is_today or is_max) else "dim")
+        # the whole row answers the mouse, not only its bar: a small day's is a sliver
+        tip = day_tip(d, key, label, scale, look) if v else None          # scale: limit use only
+        if tip:
+            t.stylize(Style(meta={"tip": tip}), row, len(t))
+        t.append("\n")
     drawn = sorted({min(2, weeks_back(d)) for d, v in zip(days, vals) if v} - {0})
     if drawn:
         t.append(" · ".join(f"{HATCHES[b][0] * 2} {HATCHES[b][1]}" for b in drawn) + "\n", style="dim")
@@ -2034,7 +2131,7 @@ class AgentFarm(App):
                     yield band
                     yield StillText("", id="projects")
                 with WheelScroll(id="usage-scroll"):
-                    yield StillText("", id="usage-body")
+                    yield TipText("", id="usage-body")
         yield Footer()
 
     def on_mount(self) -> None:

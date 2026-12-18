@@ -337,6 +337,11 @@ aggregated from every transcript under `~/.claude/projects`, subagents included.
 is named in the title and over the value column; `m` cycles it. Today's bar is drawn at full
 green and the rest dimmed.
 
+Rest the mouse on a day for what its bar is made of: each model's part of that day in the
+measure on show, largest first, then the day's total. Tokens and messages are given to the
+last digit where the column rounds them (`1,721,311` for `1.7M`), with each model's share of
+the day; limit use is given to a hundredth of a percent. Anywhere on the day's row will do.
+
 With plan limits on, the 14 days span three limit weeks, and a bar's fill says which:
 
 | fill | days |
