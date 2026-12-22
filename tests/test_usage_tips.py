@@ -12,6 +12,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from rich.cells import cell_len
 from textual.geometry import Offset
 from textual.widgets import Tooltip
 
@@ -129,6 +130,20 @@ def test_a_tip_fits_the_tooltip_whatever_the_names_and_the_numbers():
     assert lines[2].endswith("  1,533,840,000  98%") and "…" in lines[2]          # the name gives way, not the figures
     assert lines[2].startswith("· us.") and "v1:0" in lines[2]                    # and keeps both of its ends
     assert all(len(label) + len("Wed Sep 30 · ") >= 0 and len(label) <= main.TIP_W for _, label, _ in main.USAGE_METRICS)
+
+
+def test_a_tip_is_sized_in_cells_so_wide_names_keep_the_figures_in_line():
+    """牧 takes two cells: counted as one, its row's figures would stand out of line."""
+    day = DayUsage(date="2026-11-03")
+    for model, n in (("fable-5-2", 1_000), ("模型甲-5-2", 300), ("牧场灌溉排水系统修复审查记录归档备份迁移-v1:0", 20)):
+        day.out_by_model[model] += n
+        day.out_tokens += n
+    lines = _plain(main.day_tip(day, "out_tokens", "output tokens", None, _look))
+    assert lines[2:] == ["█ fable-5-2               1,000  76%",
+                         "· 模型甲-5-2                300  23%",
+                         "· 牧场灌溉排水…迁移-v1:0     20   2%",     # the name gives way by its cells too
+                         "  total                   1,320"]
+    assert {cell_len(line) for line in lines[2:5]} == {main.TIP_W}           # one width, the tooltip's
 
 
 def test_a_models_name_is_made_safe_to_draw():
@@ -420,6 +435,20 @@ def test_a_projects_tip_has_its_name_in_full_and_still_fits(monkeypatch):
     assert all(len(line) <= main.TIP_W for lines in tips.values() for line in lines)
 
 
+def test_a_project_named_in_wide_characters_has_a_tip_no_wider_than_the_tooltip(monkeypatch):
+    """Twenty characters, forty cells: by its characters it would pass for fitting, and wrap."""
+    monkeypatch.setattr(main, "_model_slot", {})
+    name = "牧场灌溉排水系统修复审查记录归档备份迁移"
+    names = {f"acme/{name}": Counter({"fable-5-2": 3.0}), "acme/果园-修剪-pr-87": Counter({"fable-5-2": 1.0})}
+    text = main.projects_text(Scanner(split=names), None, False, 48, now=NOW)
+    rows = [(line, _plain(tip)) for line, [tip], _ in _row_tips(text)[1:3]]
+    assert [tip[0].rstrip() for _, tip in rows] == ["牧场灌溉排水系统修…记录归档备份迁移", "果园-修剪-pr-87"]
+    assert cell_len(rows[0][1][0]) == main.TIP_W                 # 35 cells of name and one a wide character cannot take
+    assert all(cell_len(line) <= main.TIP_W for _, tip in rows for line in tip)
+    assert [line.split()[0] for line, _ in rows] == ["牧场灌溉排水系…", "果园-修剪-pr-87"]   # the rows over the tips
+    assert [cell_len(line) for line, _ in rows] == [48, 48]
+
+
 def test_drawing_the_same_projects_again_is_no_change(monkeypatch):
     monkeypatch.setattr(main, "_model_slot", {})
     first, again = (main.projects_text(Scanner(split=BILLING), _limits(WEEK), True, 48, now=NOW) for _ in range(2))
@@ -574,6 +603,24 @@ def test_a_projects_row_answers_the_mouse_too(monkeypatch):
         app.render_usage()                                       # and the next drawing, under a mouse at rest
         await pilot.pause(0.3)
         assert _shown(app) == ["app_billing", "est. % of use · last 7 days", "▓ opus-5-5  100.00%"]
+    _app(monkeypatch, (150, 60), steps)
+
+
+def test_the_tooltip_of_a_project_named_in_wide_characters_has_a_line_for_each_of_its_lines(monkeypatch):
+    """Nothing wraps: the tooltip is as tall as the tip has lines, within Textual's 40 columns."""
+    async def steps(app, pilot, body, rows, days):
+        split = {"acme/牧场灌溉排水系统修复审查记录归档备份迁移": Counter({"fable-5-2": 3.0, "模型甲-5-2": 1.0})}
+        app.usage.project_split = lambda since: split
+        app.action_toggle_projects()
+        await pilot.pause(0.3)
+        graph = app.query_one("#projects", main.TipText)
+        await _rest(pilot, graph, 20, 2)                         # under the graph's top line and its title
+        lines = _shown(app)
+        assert lines[0].rstrip() == "牧场灌溉排水系统修…记录归档备份迁移" and len(lines) == 5
+        assert lines[2:] == ["█ fable-5-2    75.00%", "· 模型甲-5-2   25.00%", "  total       100.00%"]
+        assert len({cell_len(line) for line in lines[2:]}) == 1  # the figures in one column
+        tip = app.screen.get_child_by_type(Tooltip)
+        assert tip.size.height == len(lines) and tip.outer_size.width <= 40
     _app(monkeypatch, (150, 60), steps)
 
 

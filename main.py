@@ -30,10 +30,11 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import lru_cache
 from itertools import groupby
 from weakref import WeakKeyDictionary
 
-from rich.cells import cell_len
+from rich.cells import cell_len, split_graphemes
 from rich.style import Style
 from rich.text import Text
 from textual import events, work
@@ -312,13 +313,13 @@ def projects_text(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool
         rows.append((f"{len(projects) - len(shown)} more projects", rest, code_pct * sum(rest.values()) / worth))
     rows += [(n, None, total * p / 100.0) for n, p in surfaces]
     labels = [" ".join(clean_text(r[0]).split()) for r in rows]
-    label_w = min(PROJECT_LABEL_W, max(len(s) for s in labels))
+    label_w = min(PROJECT_LABEL_W, max(cell_len(s) for s in labels))
     bar_w = max(6, width - label_w - 1 - 1 - 6)            # the value: "100.0%" at most
     # the models keep their order and look from the output-by-model bar, which names only a few
     look, order = _model_look([(m, n) for m, n in scanner.model_split(USAGE_DAYS) if n > 0])
     for label, (_, parts, pct) in zip(labels, rows):
         row = len(t)
-        t.append(f"{(label[:label_w - 1] + '…') if len(label) > label_w else label:<{label_w}} ", style="dim")
+        t.append(_fit(label, label_w) + " ", style="dim")
         cells = pct * bar_w / total
         if parts is None:
             bars = [(*SURFACE_BAR, cells)]
@@ -696,18 +697,58 @@ def fleet_tooltip(instances: list[Instance], ordering: Ordering, error_count: in
 NAME_TAIL_MIN = 6        # what a cut name keeps of its end at the least: room for "pr-112"
 
 
+@lru_cache(maxsize=2048)
+def _drawn(s: str) -> tuple[tuple[int, int, int], ...]:
+    """The characters of `s` as they are drawn, each as (start, end, cells). Text is lined up
+    by cells and not by characters: 项 takes two, and an emoji made of several code points is
+    one character, which is never cut through. Kept, since the same names are fitted again at
+    every drawing."""
+    return tuple(split_graphemes(s)[0])
+
+
+def _start(s: str, cells: int) -> str:
+    """As much of the start of `s` as `cells` terminal cells hold."""
+    cut = 0
+    for _, stop, size in _drawn(s):
+        if size > cells:
+            break
+        cells, cut = cells - size, stop
+    return s[:cut]
+
+
+def _end(s: str, cells: int) -> str:
+    """As much of the end of `s` as `cells` terminal cells hold."""
+    cut = len(s)
+    for start, _, size in reversed(_drawn(s)):
+        if size > cells:
+            break
+        cells, cut = cells - size, start
+    return s[cut:]
+
+
+def _pad(s: str, width: int) -> str:
+    return s + " " * (width - cell_len(s))
+
+
+def _fit(s: str, width: int) -> str:
+    """The text in a field `width` cells wide, one too long cut at its end (acme-pastu…)."""
+    return _pad(s if cell_len(s) <= width else _start(s, width - 1) + "…", width)
+
+
 def _fit_name(name: str, width: int) -> str:
-    """The name in a field `width` wide. One too long keeps its start and its end and gives up
-    its middle (acme-pasture-…-fixes-pr-87): names often end in what tells them apart, such as
-    a PR number. The end gets half the field, and never less than NAME_TAIL_MIN while the
-    start keeps a character of its own."""
+    """The name in a field `width` cells wide. One too long keeps its start and its end and
+    gives up its middle (acme-pasture-…-fixes-pr-87): names often end in what tells them apart,
+    such as a PR number. The end gets half the field, and never less than NAME_TAIL_MIN while
+    the start keeps a character of its own. A cell that a wide character leaves over at the end
+    goes to the start, and one left over there is a space, so the field is always full."""
     if width <= 0:
         return name
-    if len(name) > width:
+    if cell_len(name) > width:
         keep = width - 1                                  # all but the "…"
-        tail = max(keep // 2, min(NAME_TAIL_MIN, keep - 1))
-        return name[:keep - tail] + "…" + name[len(name) - tail:]
-    return name.ljust(width)
+        first = max(1, _drawn(name)[0][2])                # the cells the start's own character takes
+        end = _end(name, max(keep // 2, min(NAME_TAIL_MIN, keep - first)))
+        name = _start(name, keep - cell_len(end)) + "…" + end
+    return _pad(name, width)
 
 
 def _status_words(status: str, since: float | None, now: float, look: Look | None) -> Text:
@@ -1342,10 +1383,6 @@ def _megabytes(n: int) -> str:
     return f"{n / 1e6:.1f} MB" if n >= 100_000 else f"{max(1, round(n / 1e3))} kB"
 
 
-def _fit(s: str, width: int) -> str:
-    return (s if len(s) <= width else s[:max(0, width - 1)] + "…").ljust(width)
-
-
 def _last_folders(cwd: str) -> str:
     return "/".join([p for p in cwd.split("/") if p][-2:])
 
@@ -1623,8 +1660,8 @@ def _tip(title: str, label: str, rows: list[tuple[str, tuple[str, str], str, str
     fig_w = max(len(figure) for figure in [r[2] for r in rows] + [total])
     share_w = max(len(r[3]) for r in rows)
     # swatch, space, name, two spaces, figure and, with shares, two more and the share
-    name_w = min(max(len(n) for n in names + ["total"]), TIP_W - 4 - fig_w - (2 + share_w if share_w else 0))
-    title = title if len(title) <= TIP_W else _fit_name(title, TIP_W)
+    name_w = min(max(cell_len(n) for n in names + ["total"]), TIP_W - 4 - fig_w - (2 + share_w if share_w else 0))
+    title = title if cell_len(title) <= TIP_W else _fit_name(title, TIP_W)
     lines: list[tuple[tuple[str, str], ...]] = [((title, "bold"),), ((label, "dim"),)]
     for name, (_, (hue, glyph), figure, share) in zip(names, rows):
         row = f" {_fit_name(name, name_w)}  {figure:>{fig_w}}"
