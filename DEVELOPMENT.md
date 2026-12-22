@@ -18,7 +18,7 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 | `mac_desktop.py` | the Mac's side: the iTerm2 tab map over one Python API connection that follows iTerm2's layout announcements (`it2` only as a focus fallback), the Claude app, the Keychain, `~/Library`, the process table in one kernel call, Homebrew's or Apple's git |
 | `linux_desktop.py` | Linux's side: best-effort X11 window focus (`wmctrl`, `xprop`), the credentials file, the XDG folders, the process table from `/proc/<pid>/stat`, git (apt's, then `/usr/local`'s) |
 | `helpers.py` | the few helpers the collector shares with the platform modules |
-| `usage.py` | incremental transcript scanner behind the usage panel: daily tokens and cost, and when each agent was running over the last day, background commands included |
+| `usage.py` | incremental transcript scanner behind the usage panel: daily tokens and cost, each day's measures by model (what the tip on a day's bar shows), and when each agent was running over the last day, background commands included |
 | `projects.py` | which project a folder belongs to: its git repo (worktrees merged, clones merged by origin), else the folder its session started in |
 | `expiring.py` | the sessions Claude Code's 30-day cleanup deletes next (by file modification time, as Claude Code judges them), and keep: the app's one write, which sets those times to now |
 | `limits.py` | plan limits (the `/usage` windows) from Anthropic's OAuth usage endpoint, with the Claude Code sign-in from the platform's store (the Mac's Keychain; Linux has none) and then the credentials file; opt-in, via system `curl` |

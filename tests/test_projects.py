@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from rich.cells import cell_len
 
 import main
 import usage
@@ -291,6 +292,24 @@ def test_nothing_used_says_so_and_long_or_odd_names_stay_in_the_panel(monkeypatc
     assert all(len(line) <= 48 for line in lines)
     assert not main.UsageScanner().scanned_once
     assert "scanning" in main.projects_text(main.UsageScanner(), None, False, 48).plain
+
+
+def test_names_in_wide_characters_keep_every_row_in_the_panel_and_the_bars_in_line(monkeypatch):
+    """A row is as wide as its cells, and 牧 takes two: counted as one, these rows would run
+    past the panel's edge and wrap."""
+    monkeypatch.setattr(main, "_model_slot", {})
+    scan = FakeScanner({"acme/牧场灌溉排水系统修复审查记录归档备份迁移": Counter({"fable-5-1": 3.0}),
+                        "acme/果园-修剪": Counter({"fable-5-1": 2.0}),
+                        "acme/barn-door": Counter({"opus-5-5": 1.0})})
+    lines = main.projects_text(scan, _report(()), True, 48, now=NOW).plain.splitlines()[1:]
+    assert [line.split()[0] for line in lines] == ["牧场灌溉排水系…", "果园-修剪", "barn-door"]
+    assert [cell_len(line) for line in lines] == [48, 48, 48]
+    bars = [cell_len(line[:re.search("[█▓·]", line).start()]) for line in lines]
+    assert bars == [17, 17, 17]                                  # the name's column and a space
+    short = FakeScanner({"acme/牧场": Counter({"fable-5-1": 1.0}), "acme/a": Counter({"fable-5-1": 1.0})})
+    lines = main.projects_text(short, _report(()), True, 48, now=NOW).plain.splitlines()[1:]
+    assert [line.split("█")[0] for line in lines] == ["牧场 ", "a    "]      # four cells each, and a space
+    assert [cell_len(line) for line in lines] == [48, 48]
 
 
 def test_bars_take_the_output_by_model_colors_without_disturbing_them(monkeypatch):

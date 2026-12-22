@@ -30,10 +30,11 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import lru_cache
 from itertools import groupby
 from weakref import WeakKeyDictionary
 
-from rich.cells import cell_len
+from rich.cells import cell_len, split_graphemes
 from rich.style import Style
 from rich.text import Text
 from textual import events, work
@@ -41,11 +42,12 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
+from textual.errors import NoWidget
 from textual.message import Message
 from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import (Button, Footer, Input, Label, RadioButton, RadioSet, Static, Switch,
-                             Tree)
+                             Tooltip, Tree)
 from textual.widgets.tree import TreeNode
 
 from collector import (Agent, Collector, ErrorCounter, Instance, Shell, clean_text,
@@ -217,20 +219,32 @@ def _model_look(models: list[tuple[str, int]]):
     return (lambda m: model_slot(m) if m in named else MODEL_OTHER), (lambda m: order.get(m, len(order)))
 
 
+# What a week bar's fill is made of: (name, (hue, glyph), share of the fill) for each part. The
+# bar is drawn from the looks and the shares, and its tip gives the names and the figures.
+Made = list[tuple[str, tuple[str, str], float]]
+
+
+def _week_made_of(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool, now: float) -> tuple[Made, Made]:
+    """The week bar's fill: Claude Code's part by model, split the way the project graph splits
+    it and in the output-by-model bar's order, and then chats and Cowork, which have no model
+    and are gray. Both empty without a current week or any Claude Code use in it."""
+    week, total, surfaces, code_pct, split, worth = _week_split(scanner, rep, enabled, now)
+    if not week or not worth or total <= 0:
+        return [], []
+    by_model: Counter = sum(split.values(), Counter())
+    look, order = _model_look([(m, n) for m, n in scanner.model_split(USAGE_DAYS) if n > 0])
+    return ([(m, look(m), code_pct / total * n / worth) for m, n in sorted(by_model.items(), key=lambda kv: order(kv[0]))],
+            [(name, SURFACE_BAR, p / 100.0) for name, p in surfaces if p > 0])
+
+
 def week_parts(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool,
                now: float | None = None) -> list[tuple[str, str, float]]:
     """The week bar's fill by model, as (hue, glyph, share of the fill): Claude Code's part split
     the way the project graph splits it, then chats and Cowork in gray, which have no model.
     Empty without a current week or any use in it."""
-    now = time.time() if now is None else now
-    week, total, surfaces, code_pct, split, worth = _week_split(scanner, rep, enabled, now)
-    if not week or not worth or total <= 0:
-        return []
-    by_model: Counter = sum(split.values(), Counter())
-    look, order = _model_look([(m, n) for m, n in scanner.model_split(USAGE_DAYS) if n > 0])
-    parts = [(*look(m), code_pct / total * n / worth) for m, n in sorted(by_model.items(), key=lambda kv: order(kv[0]))]
-    other = sum(p for _, p in surfaces) / 100.0
-    return parts + ([(*SURFACE_BAR, other)] if other else [])
+    models, surfaces = _week_made_of(scanner, rep, enabled, time.time() if now is None else now)
+    other = sum(share for _, _, share in surfaces)
+    return [(*look, share) for _, look, share in models] + ([(*SURFACE_BAR, other)] if other else [])
 
 
 def _of_family(model: str, name: str) -> bool:
@@ -238,16 +252,13 @@ def _of_family(model: str, name: str) -> bool:
     return model == name or model.startswith(f"{name}-")
 
 
-def scoped_week_parts(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool,
-                      now: float | None = None) -> dict[str, list[tuple[str, str, float]]]:
-    """Each model's week ("week · fable") split between that model's versions, as (hue, glyph,
-    share of the fill) by bar label: by what Claude Code's messages on each version were worth
-    since that week began, in the output-by-model bar's hues and order, as the week bar is
-    split. Chats name no model, so the versions share the whole fill. A week that has reset
-    since the reading, or has no Claude Code use of its model, gets no entry and keeps the
-    one hue _calm_hue gives it."""
-    now = time.time() if now is None else now
-    out: dict[str, list[tuple[str, str, float]]] = {}
+def _scoped_made_of(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool, now: float) -> dict[str, Made]:
+    """Each model's week ("week · fable") split between that model's versions, by bar label: by
+    what Claude Code's messages on each version were worth since that week began, in the
+    output-by-model bar's hues and order, as the week bar is split. Chats name no model, so
+    the versions share the whole fill. A week that has reset since the reading, or has no
+    Claude Code use of its model, gets no entry."""
+    out: dict[str, Made] = {}
     if not rep or not enabled:
         return out
     look = order = None
@@ -263,8 +274,17 @@ def scoped_week_parts(scanner: UsageScanner, rep: LimitsReport | None, enabled: 
             continue
         if look is None:
             look, order = _model_look([(m, n) for m, n in scanner.model_split(USAGE_DAYS) if n > 0])
-        out[w.label] = [(*look(m), n / worth) for m, n in sorted(by_model.items(), key=lambda kv: order(kv[0]))]
+        out[w.label] = [(m, look(m), n / worth) for m, n in sorted(by_model.items(), key=lambda kv: order(kv[0]))]
     return out
+
+
+def scoped_week_parts(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool,
+                      now: float | None = None) -> dict[str, list[tuple[str, str, float]]]:
+    """Each model's week split between that model's versions, as (hue, glyph, share of the fill)
+    by bar label. A week with nothing to split gets no entry and keeps the one hue _calm_hue
+    gives it."""
+    made = _scoped_made_of(scanner, rep, enabled, time.time() if now is None else now)
+    return {label: [(*look, share) for _, look, share in parts] for label, parts in made.items()}
 
 
 def projects_text(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool, width: int,
@@ -293,12 +313,13 @@ def projects_text(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool
         rows.append((f"{len(projects) - len(shown)} more projects", rest, code_pct * sum(rest.values()) / worth))
     rows += [(n, None, total * p / 100.0) for n, p in surfaces]
     labels = [" ".join(clean_text(r[0]).split()) for r in rows]
-    label_w = min(PROJECT_LABEL_W, max(len(s) for s in labels))
+    label_w = min(PROJECT_LABEL_W, max(cell_len(s) for s in labels))
     bar_w = max(6, width - label_w - 1 - 1 - 6)            # the value: "100.0%" at most
     # the models keep their order and look from the output-by-model bar, which names only a few
     look, order = _model_look([(m, n) for m, n in scanner.model_split(USAGE_DAYS) if n > 0])
     for label, (_, parts, pct) in zip(labels, rows):
-        t.append(f"{(label[:label_w - 1] + '…') if len(label) > label_w else label:<{label_w}} ", style="dim")
+        row = len(t)
+        t.append(_fit(label, label_w) + " ", style="dim")
         cells = pct * bar_w / total
         if parts is None:
             bars = [(*SURFACE_BAR, cells)]
@@ -306,7 +327,12 @@ def projects_text(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool
             size = sum(parts.values()) or 1.0
             bars = [(*look(m), cells * n / size) for m, n in sorted(parts.items(), key=lambda kv: order(kv[0]))]
         t.append_text(_stack_cells(bars, bar_w))
-        t.append(f" {_project_value(pct):>6}\n")
+        t.append(f" {_project_value(pct):>6}")
+        # a project's row says its models under the mouse; chats and Cowork have none to name
+        tip = project_tip(label, WEEK_TIP if week else LAST_7_DAYS_TIP, parts, pct, look) if parts else None
+        if tip:
+            t.stylize(Style(meta={"tip": tip}), row, len(t))
+        t.append("\n")
     return t
 
 
@@ -388,6 +414,83 @@ class StillText(Static):
         if isinstance(content, Text) and isinstance(was, Text) and _looks(content) == _looks(was):
             return
         super().update(content, layout=layout)
+
+
+# A tip is what a row of a graph says while the mouse rests on it: the figures its bar is drawn
+# from. The text marks the row's cells with it (in a style's meta, as a click target is marked),
+# and TipText shows the one under the mouse. It is lines of (words, style): plain enough for a
+# style to carry, and the same from one drawing to the next, so StillText sees no change in it.
+Tip = tuple[tuple[tuple[str, str], ...], ...]
+TIP_W = 36              # a tooltip's room for words: Textual's is at most 40 wide, padded 2 a side
+
+
+def tip_text(tip: Tip) -> Text:
+    t = Text()
+    for k, line in enumerate(tip):
+        t.append("\n" if k else "")
+        for words, style in line:
+            t.append(words, style=style)
+    return t
+
+
+class TipText(StillText):
+    """A text whose rows say more under the mouse: the tip on the row the mouse is on is this
+    widget's tooltip, which Textual shows once the mouse has been still for half a second.
+
+    Textual's tooltips are made for one per widget, and three things a list of rows needs are
+    seen to here. The mouse can stay where it is while the text changes or scrolls under it, so
+    this looks again after every layout: a tip left up is still the tip of the row it points
+    at. A move takes a shown tooltip away without a wait for the next being started, so a mouse
+    that goes one cell to another row (a terminal sends one move for that) would get no tip
+    until it moved again: `_nudge` has Textual take the mouse as newly come. And a tooltip sits
+    on the row under the mouse's, so a mouse that comes down a row is on the tip itself: the
+    tip goes at once, as at any other move, and the row it covered is nudged for."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._tip: Tip | None = None
+        self._nudged: tuple[int, int] | None = None       # where the mouse was when last nudged for
+
+    def on_mount(self) -> None:
+        self.screen.screen_layout_refresh_signal.subscribe(self, self._look_again)
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        self._offer(event.style)
+        if self._tip and not event.button:                # not in the middle of a drag
+            self._nudge()
+
+    def on_leave(self, event: events.Leave) -> None:
+        self._nudged = None
+        over = self.app.mouse_over
+        if isinstance(over, Tooltip) and over.display:    # onto the tip: _look_again sees what is under it
+            over.display = False
+
+    def _look_again(self, _screen=None) -> None:
+        over = self.app.mouse_over
+        if over is self:
+            self._offer(self.screen.get_style_at(*self.app.mouse_position))
+        elif isinstance(over, Tooltip) and not over.display and self._under_mouse():
+            self._nudge()                                 # the tip the mouse was on has gone from over this
+
+    def _under_mouse(self) -> bool:
+        try:
+            return self.screen.get_widget_at(*self.app.mouse_position)[0] is self
+        except NoWidget:
+            return False
+
+    def _nudge(self) -> None:
+        """Tell Textual the mouse has moved to where it is, once for each place: the move comes
+        back here like any other, and must not be answered with another."""
+        x, y = at = tuple(self.app.mouse_position)
+        if at != self._nudged:
+            self._nudged = at
+            self.app.post_message(events.MouseMove(None, x, y, 0, 0, 0, False, False, False, screen_x=x, screen_y=y))
+
+    def _offer(self, style: Style) -> None:
+        tip = style.meta.get("tip")
+        if tip != self._tip:
+            self._tip = tip
+            self.tooltip = tip_text(tip) if tip else None
 
 
 class AgentTree(Tree):
@@ -594,18 +697,58 @@ def fleet_tooltip(instances: list[Instance], ordering: Ordering, error_count: in
 NAME_TAIL_MIN = 6        # what a cut name keeps of its end at the least: room for "pr-112"
 
 
+@lru_cache(maxsize=2048)
+def _drawn(s: str) -> tuple[tuple[int, int, int], ...]:
+    """The characters of `s` as they are drawn, each as (start, end, cells). Text is lined up
+    by cells and not by characters: 项 takes two, and an emoji made of several code points is
+    one character, which is never cut through. Kept, since the same names are fitted again at
+    every drawing."""
+    return tuple(split_graphemes(s)[0])
+
+
+def _start(s: str, cells: int) -> str:
+    """As much of the start of `s` as `cells` terminal cells hold."""
+    cut = 0
+    for _, stop, size in _drawn(s):
+        if size > cells:
+            break
+        cells, cut = cells - size, stop
+    return s[:cut]
+
+
+def _end(s: str, cells: int) -> str:
+    """As much of the end of `s` as `cells` terminal cells hold."""
+    cut = len(s)
+    for start, _, size in reversed(_drawn(s)):
+        if size > cells:
+            break
+        cells, cut = cells - size, start
+    return s[cut:]
+
+
+def _pad(s: str, width: int) -> str:
+    return s + " " * (width - cell_len(s))
+
+
+def _fit(s: str, width: int) -> str:
+    """The text in a field `width` cells wide, one too long cut at its end (acme-pastu…)."""
+    return _pad(s if cell_len(s) <= width else _start(s, width - 1) + "…", width)
+
+
 def _fit_name(name: str, width: int) -> str:
-    """The name in a field `width` wide. One too long keeps its start and its end and gives up
-    its middle (acme-pasture-…-fixes-pr-87): names often end in what tells them apart, such as
-    a PR number. The end gets half the field, and never less than NAME_TAIL_MIN while the
-    start keeps a character of its own."""
+    """The name in a field `width` cells wide. One too long keeps its start and its end and
+    gives up its middle (acme-pasture-…-fixes-pr-87): names often end in what tells them apart,
+    such as a PR number. The end gets half the field, and never less than NAME_TAIL_MIN while
+    the start keeps a character of its own. A cell that a wide character leaves over at the end
+    goes to the start, and one left over there is a space, so the field is always full."""
     if width <= 0:
         return name
-    if len(name) > width:
+    if cell_len(name) > width:
         keep = width - 1                                  # all but the "…"
-        tail = max(keep // 2, min(NAME_TAIL_MIN, keep - 1))
-        return name[:keep - tail] + "…" + name[len(name) - tail:]
-    return name.ljust(width)
+        first = max(1, _drawn(name)[0][2])                # the cells the start's own character takes
+        end = _end(name, max(keep // 2, min(NAME_TAIL_MIN, keep - first)))
+        name = _start(name, keep - cell_len(end)) + "…" + end
+    return _pad(name, width)
 
 
 def _status_words(status: str, since: float | None, now: float, look: Look | None) -> Text:
@@ -999,10 +1142,12 @@ def fmt_countdown(at: datetime | None, now: float) -> str:
 def limits_text(rep: LimitsReport | None, enabled: bool, width: int, now: float | None = None,
                 polling: bool = True, hues: dict[str, str] | None = None,
                 week_parts: list[tuple[str, str, float]] | None = None,
-                scoped_parts: dict[str, list[tuple[str, str, float]]] | None = None) -> Text:
+                scoped_parts: dict[str, list[tuple[str, str, float]]] | None = None,
+                tips: dict[str, Tip] | None = None) -> Text:
     """The plan-limit block of the usage panel: what /usage shows in Claude Code, one bar per
     window. `week_parts` split the week and spend bars by model, `scoped_parts` each model's
-    week by version (by label). Off: a one-line pointer to Settings. Failed: the last bars plus the reason.
+    week by version (by label), and `tips` (by label too) are what a bar's row says under the
+    mouse. Off: a one-line pointer to Settings. Failed: the last bars plus the reason.
     Not polling (nothing has worked since the last fetch): the age keeps growing, so the
     header says it is paused."""
     t = Text()
@@ -1029,6 +1174,7 @@ def limits_text(rep: LimitsReport | None, enabled: bool, width: int, now: float 
     reset_w = 6                                         # "13h05m" left until the window resets, or "$12.50"
     bar_w = max(8, width - label_w - 1 - 1 - 4 - 2 - reset_w)
     for w in rep.windows:
+        row = len(t)
         t.append(f"{w.label:<{label_w}} ", style="dim")
         # Nothing says which models the extra spend went to, so the week's mix is its estimate too.
         parts = week_parts if w.label in ("week", EXTRA_LABEL) else (scoped_parts or {}).get(w.label)
@@ -1040,6 +1186,8 @@ def limits_text(rep: LimitsReport | None, enabled: bool, width: int, now: float 
         left = fmt_countdown(w.resets_at, now) or w.money_left
         if left:
             t.append(f"  {left:>{reset_w}}", style="dim")
+        if tips and w.label in tips:
+            t.stylize(Style(meta={"tip": tips[w.label]}), row, len(t))
         t.append("\n")
     for line in _surface_lines(rep.surfaces, width):
         t.append(line + "\n", style="dim")
@@ -1233,10 +1381,6 @@ def _expires_when(e: Expiring, now: float) -> str:
 
 def _megabytes(n: int) -> str:
     return f"{n / 1e6:.1f} MB" if n >= 100_000 else f"{max(1, round(n / 1e3))} kB"
-
-
-def _fit(s: str, width: int) -> str:
-    return (s if len(s) <= width else s[:max(0, width - 1)] + "…").ljust(width)
 
 
 def _last_folders(cwd: str) -> str:
@@ -1495,6 +1639,93 @@ def _hatched_bar(frac: float, width: int, glyph: str) -> str:
     return (glyph * cells).ljust(width)
 
 
+def _whole(n: float) -> str:
+    return f"{round(n):,}"
+
+
+def _fine_pct(pct: float) -> str:
+    return "<0.01%" if 0 < pct < 0.005 else f"{pct:.2f}%"
+
+
+def _share(part: float, whole: float) -> str:
+    pct = 100 * part / whole if whole else 0.0
+    return f"{'<1' if 0 < pct < 0.5 else f'{pct:.0f}'}%"
+
+
+def _tip(title: str, label: str, rows: list[tuple[str, tuple[str, str], str, str]], total: str) -> Tip:
+    """The tip that splits a bar: the bar's name and what is measured, a row for each part as
+    (name, the (hue, glyph) of its swatch, its figure, its share or ""), and the whole when
+    there is more than one part. A name too long for the tooltip gives way to the figures."""
+    names = [clean_text(name) or "?" for name, _, _, _ in rows]
+    fig_w = max(len(figure) for figure in [r[2] for r in rows] + [total])
+    share_w = max(len(r[3]) for r in rows)
+    # swatch, space, name, two spaces, figure and, with shares, two more and the share
+    name_w = min(max(cell_len(n) for n in names + ["total"]), TIP_W - 4 - fig_w - (2 + share_w if share_w else 0))
+    title = title if cell_len(title) <= TIP_W else _fit_name(title, TIP_W)
+    lines: list[tuple[tuple[str, str], ...]] = [((title, "bold"),), ((label, "dim"),)]
+    for name, (_, (hue, glyph), figure, share) in zip(names, rows):
+        row = f" {_fit_name(name, name_w)}  {figure:>{fig_w}}"
+        lines.append(((glyph, hue), (row + (f"  {share:>{share_w}}" if share_w else ""), "")))
+    if len(rows) > 1:
+        lines.append(((f"  {'total':<{name_w}}  {total:>{fig_w}}", "bold"),))
+    return tuple(lines)
+
+
+def day_tip(day: DayUsage, key: str, label: str, scale: float | None, look) -> Tip | None:
+    """What a day's bar is drawn from, by model: each model's part of the day's measure, largest
+    first, under the day and the measure, and then the day's whole when there is more than one.
+    A count is given to the last digit, with its share of the day. Limit use is a percent as it
+    is: `scale` takes a weight to it, and it is given to a hundredth, which is finer than the
+    estimate is good for but lets the parts be added up. `look` is a model's (hue, glyph) in
+    the output-by-model bar, for its swatch. None for a day with nothing to split."""
+    parts = [(m, n) for m, n in day.by_model(key).most_common() if n > 0]
+    if not parts:
+        return None
+    whole = getattr(day, key)
+    if scale is None:
+        rows, total = [(m, look(m), _whole(n), _share(n, whole)) for m, n in parts], _whole(whole)
+    else:
+        rows, total = [(m, look(m), _fine_pct(n * scale), "") for m, n in parts], _fine_pct(whole * scale)
+    return _tip(f"{datetime.strptime(day.date, '%Y-%m-%d'):%a %b %d}", label, rows, total)
+
+
+WEEK_TIP, MODEL_WEEK_TIP = "est. % of weekly limit", "est. % of its weekly limit"
+LAST_7_DAYS_TIP = "est. % of use · last 7 days"       # the project graph without a week to measure against
+
+
+def week_tips(scanner: UsageScanner, rep: LimitsReport | None, enabled: bool,
+              now: float | None = None) -> dict[str, Tip]:
+    """The tip of each week bar that has a split, by the bar's label: what its percent is made
+    of, largest first, in hundredths of that percent as a day's limit use is given. The week's
+    is Claude Code's part by model, with chats and Cowork among them; a model's week is its
+    versions. The split is the bar's own (week_parts, scoped_week_parts), so a bar drawn whole
+    because it needs attention has its tip all the same, and one with nothing to split has none."""
+    now = time.time() if now is None else now
+    models, surfaces = _week_made_of(scanner, rep, enabled, now)
+    made = {label: (parts, MODEL_WEEK_TIP) for label, parts in _scoped_made_of(scanner, rep, enabled, now).items()}
+    if models:
+        made["week"] = (models + surfaces, WEEK_TIP)
+    tips: dict[str, Tip] = {}
+    for w in rep.windows if rep and enabled else ():
+        if w.label in made and w.label not in tips:              # the first of a label, as _current_week takes it
+            parts, label = made[w.label]
+            rows = [(name, look, _fine_pct(share * w.used_pct), "") for name, look, share in sorted(parts, key=lambda r: -r[2])]
+            tips[w.label] = _tip(w.label, label, rows, _fine_pct(w.used_pct))
+    return tips
+
+
+def project_tip(name: str, label: str, weights: Counter, pct: float, look) -> Tip | None:
+    """What a project's bar is made of: the project's percent by model, largest first and to a
+    hundredth, as a week bar's tip gives the week's. `weights` are what its messages on each
+    model were worth, which is how the bar is split, and `name` is the project's in full: its
+    row cuts a long one short. None for a project with nothing to split."""
+    parts = [(m, n) for m, n in weights.most_common() if n > 0]
+    if not parts:
+        return None
+    size = sum(n for _, n in parts)
+    return _tip(name, label, [(m, look(m), _fine_pct(pct * n / size), "") for m, n in parts], _fine_pct(pct))
+
+
 def usage_text(scanner: UsageScanner, metric_idx: int, width: int,
                limits: LimitsReport | None = None, limits_on: bool = False, polling: bool = True,
                now: float | None = None) -> Text:
@@ -1526,7 +1757,8 @@ def usage_text(scanner: UsageScanner, metric_idx: int, width: int,
     split = [(m, n) for m, n in scanner.model_split(USAGE_DAYS) if n > 0]
     t.append_text(limits_text(limits, limits_on, width, now, polling=polling, hues=model_hues(split),
                               week_parts=week_parts(scanner, limits, limits_on, now),
-                              scoped_parts=scoped_week_parts(scanner, limits, limits_on, now)))
+                              scoped_parts=scoped_week_parts(scanner, limits, limits_on, now),
+                              tips=week_tips(scanner, limits, limits_on, now)))
     t.append("\n")
 
     vals = [getattr(d, key) for d in days]
@@ -1552,12 +1784,14 @@ def usage_text(scanner: UsageScanner, metric_idx: int, width: int,
     t.append(f"{col:>{val_w}}\n", style="dim")
 
     prev_month = None
+    look, _ = _model_look(split)
     for d, v in zip(days, vals):
         dt = datetime.strptime(d.date, "%Y-%m-%d")
         is_today = d is today
         is_max = v == mx and v > 0
         lab = f"{dt:%a %b %d}" if dt.month != prev_month else f"{dt:%a}     {dt:%d}"
         prev_month = dt.month
+        row = len(t)
         t.append(f"{lab:<{label_w}} ", style="bold" if is_today else "dim")
         back = min(2, weeks_back(d))
         if v and back:
@@ -1567,7 +1801,12 @@ def usage_text(scanner: UsageScanner, metric_idx: int, width: int,
         else:
             t.append("·".ljust(bar_w), style="dim")
         # recessed values: only today and the window maximum carry full ink
-        t.append(f"{shown(v):>{val_w}}\n", style="bold" if (is_today or is_max) else "dim")
+        t.append(f"{shown(v):>{val_w}}", style="bold" if (is_today or is_max) else "dim")
+        # the whole row answers the mouse, not only its bar: a small day's is a sliver
+        tip = day_tip(d, key, label, scale, look) if v else None          # scale: limit use only
+        if tip:
+            t.stylize(Style(meta={"tip": tip}), row, len(t))
+        t.append("\n")
     drawn = sorted({min(2, weeks_back(d)) for d, v in zip(days, vals) if v} - {0})
     if drawn:
         t.append(" · ".join(f"{HATCHES[b][0] * 2} {HATCHES[b][1]}" for b in drawn) + "\n", style="dim")
@@ -2032,9 +2271,9 @@ class AgentFarm(App):
                     band.styles.height = GRANGE_ROWS
                     band.tooltip = GRANGE_TIP
                     yield band
-                    yield StillText("", id="projects")
+                    yield TipText("", id="projects")
                 with WheelScroll(id="usage-scroll"):
-                    yield StillText("", id="usage-body")
+                    yield TipText("", id="usage-body")
         yield Footer()
 
     def on_mount(self) -> None:

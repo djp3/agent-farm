@@ -337,6 +337,11 @@ aggregated from every transcript under `~/.claude/projects`, subagents included.
 is named in the title and over the value column; `m` cycles it. Today's bar is drawn at full
 green and the rest dimmed.
 
+Rest the mouse on a day for what its bar is made of: each model's part of that day in the
+measure on show, largest first, then the day's total. Tokens and messages are given to the
+last digit where the column rounds them (`1,721,311` for `1.7M`), with each model's share of
+the day; limit use is given to a hundredth of a percent. Anywhere on the day's row will do.
+
 With plan limits on, the 14 days span three limit weeks, and a bar's fill says which:
 
 | fill | days |
@@ -385,7 +390,10 @@ reading, it says `reset` until the next fetch.
   output-by-model bar below, estimated the way the project graph is, with chats and Cowork in
   gray at its end. A model's week, such as Fable's, is split the same way between that
   model's versions (Fable 5.1, Fable 5.2), by Claude Code's use of each since that week began.
-  Either turns orange or red as a whole when it needs attention.
+  Either turns orange or red as a whole when it needs attention. Rest the mouse on either for
+  the split in figures: each part's share of the bar's percent, largest first, to a hundredth,
+  adding up to the percent the bar shows. It is there when the bar is orange or red too. The
+  session and `extra` bars have no such tip.
 - **Surfaces.** The last line says where the week's use went by surface (`used in claude code
   90% · chats 6% · cowork 4%`); those are shares of what you used, not of a limit.
 
@@ -418,6 +426,11 @@ agents working in the same repo add up, and an agent that moves between repos is
 between them. Bars take the model colors from the output-by-model bar. To name a repo
 agent-farm reads the origin remote from its `.git/config` and keeps only the owner and repo;
 the row shows the repo's name.
+
+Rest the mouse on a project for its percent by model, largest first and to a hundredth,
+adding up to the row's percent, under the project's name in full (its row cuts a long one
+short). The row of the remaining projects gives their models together. Chats and Cowork name
+no model, so their rows have no tip.
 
 The split is an estimate. Anthropic reports the week's total and its shares by surface but
 not by project, so agent-farm divides Claude Code's share by what each message's tokens are

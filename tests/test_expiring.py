@@ -9,6 +9,8 @@ import time
 from datetime import date, datetime
 from pathlib import Path
 
+from rich.cells import cell_len
+
 import main
 from expiring import DAY, KEPT_SHOW_S, ExpiryScanner, read_period
 from settings import Settings
@@ -175,6 +177,22 @@ def test_the_pane_text_fits_its_height_and_says_how_many_more(tmp_path):
     # a scrolled pane says how many are above
     scrolled = main.expiring_text(entries, now, 96, lines, 30, top=2).plain.rstrip("\n").split("\n")
     assert scrolled[-1].strip().startswith("+ 2 above, ")
+
+
+def test_a_name_or_folder_in_wide_characters_keeps_the_columns_in_line(tmp_path):
+    """A column is as wide as its cells, and 牧 takes two: counted as one, that row's keep
+    button would stand right of the others, past the pane's edge."""
+    now = NOON
+    root = _claude(tmp_path)
+    _transcript(root, "0000aaaa", 29.9, title="barn-door", now=now)
+    _transcript(root, "0001aaaa", 29.5, title="牧场灌溉排水系统修复审查记录归档备份迁移", now=now,
+                cwd="/Users/x/代码/果园修剪和排水沟的年度维护计划与预算安排")
+    sc = ExpiryScanner(root)
+    sc.scan(now)
+    text = main.expiring_text(sc.entries(now), now, 96, main.BOTTOM_ROWS - 1, 30)
+    rows = [line for line in text.plain.split("\n") if line.endswith(main.KEEP_LABEL)]
+    assert len(rows) == 2 and "barn-door" in rows[0] and "牧场灌溉" in rows[1] and rows[1].count("…") == 2
+    assert [cell_len(row) for row in rows] == [cell_len(rows[0])] * 2 and cell_len(rows[0]) <= 96
 
 
 def test_a_kept_session_reads_green_and_the_chart_counts_by_day(tmp_path):
