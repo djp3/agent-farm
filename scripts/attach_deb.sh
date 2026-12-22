@@ -8,6 +8,8 @@
 # tag and uploads it to the release, replacing one already there. This starts that job, waits
 # for it, and checks that the release then carries the package. scripts/release.sh runs it once
 # the Mac release is out; run it by hand to try again after it failed.
+# How the job went is asked of the run itself, however the watching of it went: GitHub not
+# answering for a while is no failed job, and is waited out.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -39,7 +41,28 @@ done
 [ -n "$RUN" ] || die "the Linux package job was started on $TAG, but its run did not appear; see https://github.com/$REPO/actions/workflows/release.yml"
 URL="https://github.com/$REPO/actions/runs/$RUN"
 echo "building $DEB on GitHub: $URL"
-gh run watch "$RUN" --repo "$REPO" --exit-status --interval 15 >/dev/null \
-    || die "the Linux package job failed: $URL"
+# A watch that ends badly says nothing of the job. GitHub can answer "not found" for a run it
+# started a moment ago (it did for 0.2.42's: the release ended saying the job had failed, while
+# the job ran on and attached the package), and a long watch can lose GitHub partway. So the
+# run is asked how it ended, and while it has not ended, or GitHub has no answer, it is watched
+# again: $ASKS times at the most, a quarter of a minute apart, before giving up on an answer.
+ASKS=20
+ENDED="" WHY=""
+for _ in $(seq "$ASKS"); do
+    gh run watch "$RUN" --repo "$REPO" --interval 15 >/dev/null 2>&1 || true
+    # success, failure, cancelled...; nothing while the run is not over
+    if ENDED=$(gh run view "$RUN" --repo "$REPO" --json status,conclusion \
+                   --jq 'select(.status == "completed") | .conclusion' 2>&1); then
+        [ -z "$ENDED" ] || break
+        WHY="the run was not over when the watch on it ended"
+    else
+        WHY=$ENDED
+        ENDED=""
+    fi
+    sleep 15
+done
+[ -n "$ENDED" ] || die "GitHub did not say how the Linux package job went, asked $ASKS times; it may still be running: $URL
+The last answer: $WHY"
+[ "$ENDED" = success ] || die "the Linux package job did not succeed ($ENDED): $URL"
 [ -n "$(assets | grep -xF "$DEB")" ] || die "the Linux package job finished, but $TAG does not carry $DEB: $URL"
 echo "attached: https://github.com/$REPO/releases/download/$TAG/$DEB"
