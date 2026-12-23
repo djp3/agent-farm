@@ -54,6 +54,7 @@ from collector import (Agent, Collector, ErrorCounter, Instance, Shell, clean_te
                        fmt_age, fmt_tokens, setup_logging)
 import desktop
 import grange
+import opencode_sessions
 from desktop import Heart
 from apppaths import app_version, codex_events_file
 from expiring import DAY, DEFAULT_PERIOD_DAYS, Expiring, ExpiryScanner
@@ -911,6 +912,24 @@ def detail_text(obj, now: float) -> Text:
         else:
             kv("git", "not a git repository", "dim")
         if i.is_codex:                      # its hooks tell no more than this
+            return out
+        if i.is_opencode:                   # its database holds what it persisted; nothing is hooked
+            st = opencode_sessions.display_state(i.session_id)
+            kv("model", st.get("model", ""))
+            kv("started", fmt_age(i.started_at, now) + " ago")
+            if st.get("tokens_total"):
+                kv("tokens", f"{fmt_tokens(st['tokens_total'])} tokens"
+                   + (f"   cost ${st['cost']:.2f}" if st.get("cost") else ""))
+            if st.get("last_prompt"):
+                out.append(f"last prompt  {fmt_age(st.get('last_prompt_ts'), now)} ago\n", style="bold dim")
+                out.append(st["last_prompt"] + "\n\n", style="cyan")
+            if st.get("tool"):
+                name, summ, ts = st["tool"]
+                out.append(f"running tool  {fmt_age(ts, now)}\n", style="bold dim")
+                out.append(f"{name}: {summ}\n\n", style="green")
+            if st.get("last_text"):
+                out.append(f"last message  {fmt_age(st.get('last_text_ts'), now)} ago\n", style="bold dim")
+                out.append(st["last_text"] + "\n")
             return out
         effort = i.transcript.effort if i.transcript else ""
         kv("model", i.model + (f" · {effort} effort" if effort else ""))
@@ -3005,8 +3024,9 @@ class AgentFarm(App):
         inst = self.objects.get(key)
         if not isinstance(inst, Instance):
             return
-        # a Codex session has no process of its own here, so its pid is only a row key
+        # a Codex or OpenCode session has no process of its own here, so its pid is only a row key
         where = ("Codex app" if inst.is_codex_app else "Codex in a terminal" if inst.is_codex else
+                 "OpenCode session" if inst.is_opencode else
                  f"pid {inst.pid}, " + ("Claude app" if inst.is_app else "tty " + (inst.tty or "?")))
         label = f"{inst.name or inst.pid} ({where})"
         log.info("focus requested for %s -> %s", label, self.collector.host.target(inst))

@@ -4,6 +4,7 @@ import pytest
 import codex_sessions
 import collector
 import grange
+import opencode_sessions
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +31,12 @@ def no_real_codex(monkeypatch, tmp_path):
     """An app started in a test never lists the Codex sessions of whoever runs it, nor starts
     their codex to ask for the titles."""
     monkeypatch.setattr(codex_sessions, "EVENTS_FILE", tmp_path / "no-codex-events.jsonl")
+
+
+@pytest.fixture(autouse=True)
+def no_real_opencode(monkeypatch, tmp_path):
+    """An app started in a test never opens the OpenCode database of whoever runs it."""
+    monkeypatch.setattr(opencode_sessions, "OPENCODE_DB", tmp_path / "no-opencode.db")
 
 
 @pytest.fixture(autouse=True)

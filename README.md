@@ -1,12 +1,12 @@
 # 🌾 agent-farm 🐓🐓🐓
 
-**Run Claude Code and Codex sessions without dealing with a dozen tabs.**
+**Run Claude Code, Codex and OpenCode sessions without dealing with a dozen tabs.**
 
 Keeping your agents working can be tricky: One agent has been waiting twenty minutes for a one-word answer. Another finished an hour
 ago. Something used a third of your week's limit and you can't say what. Enter agent-farm. It is a deterministic (no LLMs) desktop app that
 puts your whole fleet in one window, with whatever needs you at the top, so your agents keep
 moving and you step in when needed. Engineered first for Claude Code, with Codex Desktop
-sessions shown alongside.
+and OpenCode sessions shown alongside.
 
 **[Download for Mac or Linux](https://github.com/djp3/agent-farm/releases/latest)** · macOS 27+ on
 Apple silicon · Ubuntu 24.04 and Linux Mint 22.3 on x86_64 · free and open source
@@ -53,6 +53,15 @@ handlers to Codex's `hooks.json`, and you approve them in Codex's own settings. 
 names and times, never your prompts or Codex's output. The
 [Codex session sharing guide](docs/codex-session-sharing.md) has the steps, the privacy details and how
 to remove them.
+
+**OpenCode sessions need no setup at all.** When OpenCode 2.x is on your computer, agent-farm reads
+the session database OpenCode keeps there — strictly read-only, on your computer, never written to —
+and shows those sessions beside the rest. No hooks, no server, nothing to turn on. What appears is
+what OpenCode itself persisted: its state, your last prompt, the tool it is running, its last
+message, tokens and cost. It cannot see a permission wait (OpenCode records no such thing; only a
+question it persisted shows up as waiting), and `o` cannot bring an OpenCode window forward,
+because OpenCode does not say which window holds a session. A missing database, or one from an
+older OpenCode or damaged beyond reading, simply shows no OpenCode rows and changes nothing else.
 
 ## Install
 
@@ -532,6 +541,15 @@ requests, finds a pull request by. Pressing `o` brings the ChatGPT app forward (
 and when it has a window open); the app-server does not expose a way for agent-farm to select one
 particular conversation. See the
 [Codex session sharing guide](docs/codex-session-sharing.md) for setup and event details.
+
+OpenCode keeps its sessions in one SQLite database, which agent-farm reads the same quiet way: one
+read-only connection per snapshot, never a write, no schema change of any kind. The database is
+`$XDG_DATA_HOME/opencode/opencode.db` (`~/.local/share/opencode/opencode.db` when that variable is
+unset), and `AGENT_FARM_OPENCODE_DB` points agent-farm at another file. Only OpenCode 2.x's layout
+is understood: a missing database quietly yields no rows, and an older or damaged one does too,
+with a single debounced warning; nothing else in the window depends on it. Its state comes
+from the newest messages OpenCode persisted: a completed assistant reply is idle, an unfinished
+one or a running tool is busy, and a persisted question is the only waiting it can see.
 
 With reporting on, each snapshot's matching sessions go to agent-grange as one `PUT` to
 `http://127.0.0.1:7788/v1/farm`, with a body of `{"agents": [{"owner", "name", "state"}, …]}`.

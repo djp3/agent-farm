@@ -206,6 +206,25 @@ def test_a_push_is_a_put_of_the_whole_list_with_a_content_length(server):
     assert json.loads(body) == {"agents": agents}
 
 
+def test_grange_host_comes_from_the_user_config_env_file_and_process_env_wins(tmp_path, monkeypatch):
+    config = tmp_path / ".config" / "agent-farm"
+    config.mkdir(parents=True)
+    (config / ".env").write_text("GRANGE_HOST=grange.example.test\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    monkeypatch.delenv("GRANGE_HOST", raising=False)
+    assert grange.host() == "grange.example.test"
+    monkeypatch.setenv("GRANGE_HOST", "override.example.test")
+    assert grange.host() == "override.example.test"
+
+
+def test_grange_host_defaults_to_loopback_when_unconfigured(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    monkeypatch.delenv("GRANGE_HOST", raising=False)
+    assert grange.host() == "127.0.0.1"
+
+
 def test_an_empty_list_is_a_push_too(server):
     g = server()
     assert REAL_PUT(g.port, []).kind == "accepted"
