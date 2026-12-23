@@ -583,6 +583,11 @@ class Instance:
         return self.entrypoint == "codex-desktop"
 
     @property
+    def is_opencode(self) -> bool:
+        """An OpenCode session, observed through its read-only SQLite database."""
+        return self.entrypoint == "opencode"
+
+    @property
     def project(self) -> str:
         return Path(self.cwd).name if self.cwd else ""
 
@@ -595,6 +600,8 @@ class Instance:
     def activity(self) -> str:
         t = self.transcript
         if not t:
+            if self.is_opencode:
+                return self._opencode_activity()
             return ""
         if self.status == "waiting":
             return self.status_detail
@@ -605,6 +612,23 @@ class Instance:
             return "thinking…" if not t.last_text else _first_line(t.last_text)
         if t.last_text:
             return _first_line(t.last_text)
+        return ""
+
+    def _opencode_activity(self) -> str:
+        """One line from what OpenCode's database persisted about this session: the question
+        it waits on, the tool it runs, its newest message, or a placeholder when it is busy
+        with nothing to show yet."""
+        from opencode_sessions import display_state    # late: that module imports this one
+        st = display_state(self.session_id)
+        if self.status == "waiting":
+            return self.status_detail
+        tool = st.get("tool")
+        if tool:
+            return f"{tool[0]}: {tool[1]}"
+        if st.get("last_text"):
+            return _first_line(st["last_text"])
+        if self.status == "busy":
+            return "thinking…"
         return ""
 
     @property
@@ -834,11 +858,26 @@ class Collector:
         except Exception:
             if _debounce.ok("codex"):           # this runs every second
                 log.exception("Codex metadata collection failed")
+        # OpenCode sessions are read from its own SQLite database, strictly read-only. Keep
+        # this additive too: no process, shell, transcript or host-session collection touches
+        # them, and a failure here costs only these rows.
+        try:
+            from opencode_sessions import snapshot as opencode_snapshot
+            opencode = opencode_snapshot()
+            for inst in opencode:
+                if inst.cwd:
+                    inst.git = git_info(inst.cwd)
+            out.extend(opencode)
+        except Exception:
+            if _debounce.ok("opencode"):        # this runs every second too
+                log.exception("OpenCode session collection failed")
         out.sort(key=lambda i: (not i.alive, i.started_at or 0))
         return out
 
     def focus_instance(self, inst: Instance, label: str = "") -> tuple[bool, str]:
         """Bring whatever hosts this session to the front: its terminal, or its desktop app."""
+        if inst.is_opencode:
+            return False, "can't find the window OpenCode is running in"
         if inst.is_codex and not inst.is_codex_app:
             return False, "Codex does not say which terminal it runs in"
         return self.host.focus(inst, label)
@@ -984,6 +1023,8 @@ if __name__ == "__main__":
     c.host.refresh_once()            # the app follows the host on a thread; the dump is one-shot
     import codex_sessions
     codex_sessions.refresh_once()    # and looks up Codex's titles on another
+    # OpenCode needs no refresh of its own: its rows are read from the database inside
+    # snapshot(), so the dump never launches an OpenCode process.
     for inst in c.snapshot():
         print(f"{STATUS_GLYPH.get(inst.status, '?')} [{inst.pid}] {inst.name or '(unnamed)'}  "
               f"{inst.project}{'@' + inst.branch if inst.branch else ''}  {inst.status} {fmt_age(inst.status_since)}  "

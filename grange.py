@@ -8,7 +8,7 @@ anchored with ^ or $.
 
 samples() draws a few strings a pattern matches, for the settings panel to show beside it.
 
-The push (agent-grange's docs/requirements.md, 4.1 and 5.1): PUT http://127.0.0.1:<port>/v1/farm
+The push (agent-grange's docs/requirements.md, 4.1 and 5.1): PUT http://<host>:<port>/v1/farm
 with {"agents": [{"owner", "name", "state"}, ...]}, the whole list each time, on every change
 and at least every 30 seconds; after 60 seconds without one the grange marks this farm stale
 on every teammate's board. Only those three strings leave the machine. The owner is the
@@ -56,7 +56,7 @@ DRAW_STEPS = 5000       # pieces of a pattern the drawer may visit, across all o
 MATCH_BUDGET_S = 0.1    # report()'s time for names not checked yet; the rest wait a snapshot
 DECIDED_MAX = 4096      # remembered (pattern, name) answers; past it they are all forgotten
 
-HOST = "127.0.0.1"      # the grange listens on loopback only
+HOST = "127.0.0.1"      # the grange listens on loopback by default
 DEFAULT_PORT = 7788     # GRANGE_PORT in the grange's .env
 HEARTBEAT_S = 20.0      # the grange asks for a push at least every 30 s and calls 60 s stale
 TIMEOUT_S = 3.0         # for one push in all: connecting, sending and the whole answer
@@ -72,6 +72,26 @@ HISTORY_SAVE_S = 60.0        # a span that only grows is saved at most this ofte
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|[-_](?=[A-Za-z0-9])){0,38}")
 
 log = logging.getLogger("agent_farm.grange")
+
+
+def host() -> str:
+    """Where agent-grange listens: the process environment, its user .env, or loopback."""
+    configured = os.environ.get("GRANGE_HOST")
+    if configured:
+        return configured
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    try:
+        for line in (config_home / "agent-farm" / ".env").read_text().splitlines():
+            key, separator, value = line.partition("=")
+            if separator and key.strip() == "GRANGE_HOST":
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                    value = value[1:-1]
+                if value:
+                    return value
+    except OSError:
+        pass
+    return HOST
 
 _ANY = string.ascii_lowercase + string.digits                   # what . draws from
 _POOL = _ANY + string.ascii_uppercase + "-_ ."                  # a class draws from these first
@@ -275,7 +295,7 @@ def put_farm(port: int, agents: list[dict]) -> Reply:
     when it runs out, which wakes a read that is blocked on it, so a grange that answers a
     byte at a time can't hold the push (and so every push after it, one being out at a time)."""
     body = json.dumps({"agents": agents}, ensure_ascii=False, separators=(",", ":")).encode()
-    conn = http.client.HTTPConnection(HOST, port, timeout=TIMEOUT_S)
+    conn = http.client.HTTPConnection(host(), port, timeout=TIMEOUT_S)
     late, lock = threading.Event(), threading.Lock()
 
     def cut() -> None:
