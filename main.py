@@ -54,6 +54,7 @@ from collector import (Agent, Collector, ErrorCounter, Instance, Shell, clean_te
                        fmt_age, fmt_tokens, setup_logging)
 import desktop
 import grange
+import grange_key
 from desktop import Heart
 from apppaths import app_version, codex_events_file
 from expiring import DAY, DEFAULT_PERIOD_DAYS, Expiring, ExpiryScanner
@@ -1294,14 +1295,16 @@ GRANGE_ROWS = 5                         # title, the band, axis, hour labels, bl
 GRANGE_FULL, GRANGE_PART, GRANGE_OFF = "●", "◐", "·"
 GRANGE_ON_FULL = 0.9                    # this share of an hour on counts as all of it
 GRANGE_LOOK = {"accepted": GREEN,                                            # on the boards
-               "out of date": YELLOW, "not running": YELLOW, "no answer": YELLOW,   # yours to fix
-               "refused": RED}
+               "out of date": YELLOW, "not running": YELLOW, "no answer": YELLOW,   # yours to fix,
+               "too old": YELLOW, "no key": YELLOW, "clock": YELLOW,                # or to wait out
+               "refused": RED, "no group": RED, "other key": RED}
 _GRANGE_WORSE = {GREEN: 0, YELLOW: 1, RED: 2}
 GRANGE_TIP = ("Reports to agent-grange, one mark per hour, under that hour's stalk above. "
               "● reporting was on all that hour, ◐ part of it, · off.\n"
               "Green: the grange took the list, so the sessions were on the boards. "
-              "Yellow: the grange was not running, out of date (make update) or did not answer. "
-              "Red: it refused the list.\n"
+              "Yellow: the grange was not running, out of date or too old (make update), did not "
+              "answer, had no key for this computer yet, or its clock and this computer's differed. "
+              "Red: it refused the list, does not carry your group, or has another key for this computer.\n"
               "now: the sessions in the last list it took, or why it took none.")
 
 
@@ -1902,7 +1905,7 @@ class SettingsScreen(Screen):
     #settings .grange-row RadioButton { width: 1fr; }
     #grange-add-row { height: 3; margin-top: 1; }
     #grange-add-row Input { width: 1fr; }
-    #settings #grange-owner { width: 26; }
+    #settings #grange-owner, #settings #grange-lead, #settings #grange-passphrase { width: 26; }
     #settings #grange-status { margin-bottom: 1; }
     """
 
@@ -1913,6 +1916,9 @@ class SettingsScreen(Screen):
         self.settings = settings
         self.on_change = on_change
         self._owner_note: Text | None = None
+        self._lead_note: Text | None = None          # why the lead agent id typed was not saved
+        self._pass_note: Text | None = None          # how the passphrase typed went
+        self._pass_note_timer = None
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="settings-scroll"), Vertical(id="settings"):
@@ -1951,6 +1957,17 @@ class SettingsScreen(Screen):
                 gh = getattr(self.app, "_gh_login", "")
                 yield Input(value=self.settings.grange_owner, max_length=39, id="grange-owner",
                             placeholder=f"{gh}, from gh" if gh else "your GitHub login")
+            here = desktop.current()
+            with Horizontal(classes="row"):
+                yield Label(f"{here.this_machine[:1].upper()}{here.this_machine[1:]}'s lead agent id, the name "
+                            "your key was made for  (Enter saves it)")
+                yield Input(value=self.settings.grange_lead_agent, max_length=56, id="grange-lead",
+                            placeholder="from your group's super user")
+            with Horizontal(classes="row"):
+                yield Label("The key file's passphrase  " +
+                            (f"(Enter keeps it in {here.secret_store})" if here.secret_store else
+                             "(Enter; held until agent-farm quits, as nothing here keeps it)"))
+                yield Input(password=True, max_length=1024, id="grange-passphrase")
             yield StillText("", id="grange-status")
             yield Static(f"Only each session's name and state leave {desktop.current().this_machine}, "
                          "with your login as their owner. "
@@ -1979,7 +1996,8 @@ class SettingsScreen(Screen):
         except NoMatches:                      # closing: esc left the login field mid-edit
             return
         words = getattr(self.app, "grange_words", None)
-        line.update(self._owner_note or Text(words() if words else "", style="dim"))
+        line.update(self._owner_note or self._lead_note or self._pass_note
+                    or Text(words() if words else "", style="dim"))
 
     def _commit_owner(self) -> None:
         """The login field's value becomes the owner once Enter or leaving the field says it is
@@ -1997,9 +2015,65 @@ class SettingsScreen(Screen):
             self._changed()
         self._show_grange_status()
 
+    def _commit_lead(self) -> None:
+        """The lead agent id typed becomes the one statements are signed under, on Enter or on
+        leaving the field, as the login does; one that is no id is not saved, and says why."""
+        try:
+            name = self.query_one("#grange-lead", Input).value.strip()
+        except NoMatches:                      # closing
+            return
+        self._lead_note = None
+        if name and not grange_key.ID.fullmatch(name):
+            self._lead_note = Text(f"{name!r} is not a lead agent id ({grange_key.ID_WORDS}), "
+                                   "so it was not saved.", style=RED)
+        elif name != self.settings.grange_lead_agent:
+            self.settings.grange_lead_agent = name
+            self._changed()
+        self._show_grange_status()
+
+    def _commit_passphrase(self) -> None:
+        """Enter in the passphrase field: the key file is tried with what was typed, off this
+        thread, and passphrase_tried() hears how it went. Only Enter does it, never leaving
+        the field: a passphrase half typed is not one to try."""
+        box = self.query_one("#grange-passphrase", Input)
+        typed = box.value
+        if not typed:
+            return
+        if not self.settings.grange_lead_agent:
+            self._say_passphrase(Text("Give the lead agent id first: the key file is found by it, and "
+                                      "the passphrase is kept under it.", style=RED))
+            return
+        self._say_passphrase(Text("Trying the key file with it…", style="dim"))
+        self.app.try_grange_passphrase(typed)
+
+    def _say_passphrase(self, note: Text | None, for_s: float = 0) -> None:
+        """Show how the passphrase went in the status line; for_s seconds, or until it is typed again."""
+        if self._pass_note_timer is not None:
+            self._pass_note_timer.stop()
+            self._pass_note_timer = None
+        self._pass_note = note
+        if note is not None and for_s:
+            self._pass_note_timer = self.set_timer(for_s, lambda: self._say_passphrase(None))
+        self._show_grange_status()
+
+    def passphrase_tried(self, opened: bool, words: str) -> None:
+        """The app's answer to _commit_passphrase. One that opened the key is not left on
+        screen: the field is cleared, and the line says where it is kept."""
+        try:
+            box = self.query_one("#grange-passphrase", Input)
+        except NoMatches:                      # closing
+            return
+        if opened:
+            box.value = ""
+            self._say_passphrase(Text(words, style=GREEN), for_s=8)
+        else:
+            self._say_passphrase(Text(words, style=RED))
+
     def on_input_blurred(self, event: Input.Blurred) -> None:
         if event.input.id == "grange-owner":
             self._commit_owner()
+        elif event.input.id == "grange-lead":
+            self._commit_lead()
 
     def _pattern_rows(self) -> list[Widget]:
         """One row per pattern, its on/off button first, with strings it matches beneath."""
@@ -2022,6 +2096,11 @@ class SettingsScreen(Screen):
         if event.input.id == "grange-owner" and self._owner_note is not None:
             self._owner_note = None                # being fixed
             self._show_grange_status()
+        if event.input.id == "grange-lead" and self._lead_note is not None:
+            self._lead_note = None
+            self._show_grange_status()
+        if event.input.id == "grange-passphrase" and self._pass_note is not None and event.value:
+            self._say_passphrase(None)             # typing another
         if event.input.id == "grange-new":
             preview = self.query_one("#grange-preview", SampleLine)
             preview.show(event.value) if event.value else preview.show(note=self.PREVIEW_HINT)
@@ -2031,6 +2110,10 @@ class SettingsScreen(Screen):
             await self._add_pattern()
         elif event.input.id == "grange-owner":
             self._commit_owner()
+        elif event.input.id == "grange-lead":
+            self._commit_lead()
+        elif event.input.id == "grange-passphrase":
+            self._commit_passphrase()
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id or ""
@@ -2211,6 +2294,17 @@ class AgentFarm(App):
         self.expiry = ExpiryScanner()
         self.limits = PlanLimits()
         self.grange = grange.Reporter()           # when to push to agent-grange; see _grange_tick
+        # The lead agent these sessions go under, with its key opened, or why it is not; and
+        # which settings (group, id, key file) those two are about. See _grange_key_tick.
+        self.grange_lead: grange.Lead | None = None
+        self.grange_key_problem: grange_key.KeyProblem | None = None
+        self._grange_key_for: tuple | None = None
+        self._grange_key_busy = False             # the key file is being opened
+        self._grange_key_again = 0.0              # when a file that was not there is looked for again
+        self._grange_passphrase = ""              # typed this run; kept only here when no store keeps it
+        self._grange_signer: grange.Lead | None = None   # who signed the statement that stands
+        self._grange_gone = False                 # the statement on the way out has been sent
+        self._grange_on = False                   # reporting was on, with an owner and a lead agent id
         # When reporting was on and how the grange answered, for the band under agents at work.
         self.grange_history = grange.History(Settings.path().with_name("grange-history.json"))
         self._farm_bins: list[tuple[float, float]] | None = None    # the hours agents at work last drew
@@ -2314,8 +2408,24 @@ class AgentFarm(App):
 
     def exit(self, *args, **kwargs) -> None:
         self._set_window_title("")        # an iTerm2 tab gets its own title back
+        self._grange_goodbye()            # these sessions leave the boards now, not minutes on
         self.grange_history.flush()       # the last minute of the reports band
         super().exit(*args, **kwargs)
+
+    def _grange_goodbye(self) -> None:
+        """On the way out: an empty statement with a short life, so the boards drop this
+        computer's sessions at once instead of showing them until the last statement expires.
+        Only when one of ours stands, and only to a grange that has been taking them: it gets
+        QUIT_LIMIT_S, and quitting never waits longer on a grange than that."""
+        lead, r = self._grange_signer, self.grange
+        if self._grange_gone or lead is None or lead.key_serial is None or not r.sent \
+                or r.reply is None or r.reply.kind != "accepted":
+            return
+        self._grange_gone = True
+        try:
+            grange.put_statement(self.settings.grange_port, lead, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S)
+        except Exception:
+            log.exception("the last statement to agent-grange failed")
 
     def _panel_open(self) -> bool:
         return self.usage_forced or self.projects_forced
@@ -2606,6 +2716,12 @@ class AgentFarm(App):
         r = self.grange.reply
         if not self.grange_owner():
             return "no login", YELLOW
+        if not self.settings.grange_lead_agent:
+            return "no lead agent id", YELLOW
+        if self.grange_key_problem is not None:
+            kind = self.grange_key_problem.kind
+            return ("no key file" if kind == "missing" else
+                    "passphrase needed" if kind in ("locked", "wrong passphrase") else "key file unusable"), YELLOW
         if r is None:
             return "sending…", "dim"
         if r.kind == "accepted":
@@ -2942,9 +3058,9 @@ class AgentFarm(App):
         self.render_grange()                   # the band goes with reporting, and comes back with it
         if not on:
             self.notify("Stopped reporting to agent-grange.", timeout=4)
-        elif not self.grange_owner():
-            self.notify("Reporting to agent-grange is on, but nothing is sent until there is a GitHub "
-                        "login to send as the owner (s for Settings).", markup=False, timeout=8)
+        elif (why := self.grange_waiting_for()):
+            self.notify(f"Reporting to agent-grange is on, but {why.removesuffix('.')} (s for Settings).",
+                        markup=False, timeout=8)
         elif not (n := grange.report(self.instances, self.settings.grange_patterns, self.grange_owner())[1]):
             self.notify("Reporting to agent-grange, but no session matches a pattern that is on "
                         "(s for Settings).", markup=False, timeout=8)
@@ -2954,36 +3070,155 @@ class AgentFarm(App):
     def grange_owner(self) -> str:
         return self.settings.grange_owner or self._gh_login
 
+    def _grange_wanted(self) -> tuple[str, str, str]:
+        """The lead agent the settings name: its group, its id and its key file ("" for the usual place)."""
+        s = self.settings
+        return s.grange_group, s.grange_lead_agent, s.grange_key_file
+
+    def grange_waiting_for(self) -> str:
+        """Why nothing can be signed, in words, or "" (grange.not_ready)."""
+        return grange.not_ready(self.grange_owner(), self.settings.grange_lead_agent,
+                                grange_key.key_file(*self._grange_wanted()), self.grange_key_problem)
+
     def grange_words(self) -> str:
         s = self.settings
-        return self.grange.words(s.grange_report, self.grange_owner(), s.grange_port, time.monotonic())
+        return self.grange.words(s.grange_report, self.grange_waiting_for(), s.grange_port, time.time())
+
+    def _grange_key_tick(self, now: float) -> None:
+        """Open the lead agent's key file when it is not open: at the first tick with reporting
+        on, when the settings name another lead agent or file, and every RETRY_S while there
+        is no file there or not one that can be used, so that a file put in place is found. A
+        file that needs a passphrase it was not given waits for one (try_grange_passphrase)."""
+        wanted = self._grange_wanted()
+        if wanted != self._grange_key_for:
+            self._grange_key_for, self.grange_lead, self.grange_key_problem = wanted, None, None
+            self._grange_key_again = now
+        problem = self.grange_key_problem
+        if self.grange_lead is not None or self._grange_key_busy or now < self._grange_key_again \
+                or (problem is not None and problem.kind in ("locked", "wrong passphrase")):
+            return
+        self._grange_key_busy, self._grange_key_again = True, now + grange.RETRY_S
+        self.open_grange_key(wanted, self._grange_passphrase)
+
+    def try_grange_passphrase(self, typed: str) -> None:
+        """A passphrase typed in Settings: try the key file with it, whether or not reporting
+        is on, and keep it when it opens the file. The settings panel hears how it went."""
+        self._try_grange_passphrase(self._grange_wanted(), typed)
+
+    @work(thread=True, group="grange-key")
+    def _try_grange_passphrase(self, wanted: tuple[str, str, str], typed: str) -> None:
+        group, lead_agent, named = wanted
+        here, kept = desktop.current(), ""
+        try:
+            key, problem = grange.open_key(grange_key.key_file(group, lead_agent, named), typed)
+            if key is not None and here.secret_store:
+                kept = here.keep_secret(grange.secret_name(group, lead_agent), typed)
+        except Exception as e:             # neither raises; this is a bug
+            log.exception("trying a passphrase on the agent-grange key file failed")
+            key, problem = None, grange_key.KeyProblem("unreadable", type(e).__name__)
+        self._on_ui(self._grange_passphrase_tried, wanted, typed, key, problem, here.secret_store, kept)
+
+    def _grange_passphrase_tried(self, wanted: tuple[str, str, str], typed: str, key: grange_key.Key | None,
+                                 problem: grange_key.KeyProblem | None, store: str, not_kept: str) -> None:
+        if wanted != self._grange_wanted():            # the settings moved on while it was tried
+            return
+        if key is None:
+            words = ("That passphrase does not open the key file." if problem.kind == "wrong passphrase"
+                     else "Nothing was kept: " + grange.not_ready("-", wanted[1], grange_key.key_file(*wanted), problem))
+        else:
+            # Held for this run as well, so the key opens again without the store being asked.
+            self._grange_passphrase = typed
+            self._grange_key_for, self.grange_key_problem = wanted, None
+            if self.grange_lead is None or self.grange_lead.key.public != key.public:
+                self.grange_lead = grange.Lead(wanted[0], wanted[1], key)
+            log.info("the agent-grange key file is open")
+            if not store:
+                words = "It opens the key file. Nothing here keeps it, so it is held until agent-farm quits."
+            elif not_kept:
+                words = (f"It opens the key file, but {not_kept}, so it is held only until agent-farm quits.")
+            else:
+                words = f"It opens the key file, and {store} keeps it now."
+            self._grange_tick()
+        if isinstance(self.screen, SettingsScreen):
+            self.screen.passphrase_tried(key is not None, words)
+
+    @work(thread=True, group="grange-key")
+    def open_grange_key(self, wanted: tuple[str, str, str], typed: str) -> None:
+        group, lead_agent, named = wanted
+        try:
+            key, problem = grange.open_key(
+                grange_key.key_file(group, lead_agent, named), typed,
+                lambda: desktop.current().read_secret(grange.secret_name(group, lead_agent))[0])
+        except Exception as e:             # open_key answers rather than raises; this is a bug
+            log.exception("opening the agent-grange key file failed")
+            key, problem = None, grange_key.KeyProblem("unreadable", type(e).__name__)
+        self._on_ui(self._grange_key_opened, wanted, key, problem)
+
+    def _grange_key_opened(self, wanted: tuple[str, str, str], key: grange_key.Key | None,
+                           problem: grange_key.KeyProblem | None) -> None:
+        self._grange_key_busy = False
+        if wanted != self._grange_wanted():            # the settings moved on; the next tick opens theirs
+            return
+        before = self.grange_key_problem.kind if self.grange_key_problem else None
+        if key is not None:
+            # Neither line names the lead agent or the file: either can hold a person's name.
+            log.info("the agent-grange key file is open")
+        elif problem.kind != before:
+            log.warning("the agent-grange key file cannot be used (%s)", problem.kind)
+        self.grange_lead = grange.Lead(wanted[0], wanted[1], key) if key is not None else None
+        self.grange_key_problem = problem
+        self._grange_tick()
+        if isinstance(self.screen, SettingsScreen):           # its status line says so at once
+            self.screen._show_grange_status()
 
     def _grange_tick(self) -> None:
         """Push to agent-grange when one is due (grange.Reporter says when); with every snapshot."""
-        s, owner = self.settings, self.grange_owner()
+        s, owner, now = self.settings, self.grange_owner(), time.time()
+        on = bool(s.grange_report and owner and s.grange_lead_agent)
+        if on and not self._grange_on and self.grange_lead is None:
+            # Just turned on: a key file that wanted a passphrase is tried again, in case the
+            # system's store has been given one since.
+            self.grange_key_problem, self._grange_key_again = None, 0.0
+        self._grange_on = on
+        if on:
+            self._grange_key_tick(now)
+        lead = self.grange_lead if on else None
+        # A statement of another lead agent, or of another key, stands: that one is taken back
+        # first, by the key that signed it, and the tick after begins with this one.
+        other = lead is not None and self._grange_signer is not None and self._grange_signer is not lead
+        if other:
+            lead = None
         agents, matched = (grange.report(self.instances, s.grange_patterns, owner)
-                           if s.grange_report and owner else (None, 0))
-        if agents is None and self.grange_history.stopped(time.time()):
+                           if lead is not None else (None, 0))
+        if agents is None and self.grange_history.stopped(now):
             self.render_grange()
-        push = self.grange.next_push(agents, time.monotonic(), matched)
+        push = self.grange.next_push(agents, now, matched)
         if push is not None:
-            self.push_grange(s.grange_port, push, agents is not None)
+            signer = lead if lead is not None else self._grange_signer
+            self._grange_signer = lead
+            if signer is None:              # nothing ever signed, so nothing stands
+                self.grange.done(grange.Reply(None, "no key"), now, s.grange_port)
+            else:
+                self.push_grange(s.grange_port, signer, push, agents is not None)
+        elif other and not self.grange.out:
+            self._grange_signer = None      # nothing of the other's stands
 
     @work(thread=True, group="grange")
-    def push_grange(self, port: int, agents: list[dict], on: bool) -> None:
+    def push_grange(self, port: int, lead: grange.Lead, agents: list[dict], on: bool) -> None:
         try:
-            reply = grange.put_farm(port, agents)
-        except Exception as e:             # put_farm answers rather than raises; this is a bug
+            reply = grange.put_statement(port, lead, agents, grange.LIFETIME_S if on else grange.FAREWELL_S)
+        except Exception as e:             # put_statement answers rather than raises; this is a bug
             log.exception("push to agent-grange failed")
             reply = grange.Reply(None, type(e).__name__)
         self._on_ui(self._grange_done, reply, port, on)
 
     def _grange_done(self, reply: grange.Reply, port: int, on: bool) -> None:
-        self.grange.done(reply, time.monotonic(), port)
+        now = time.time()
+        self.grange.done(reply, now, port)
         # The empty list that turning off sends is not reporting, nor is an answer that comes
         # back after reporting was turned off.
         if on and self.settings.grange_report:
-            self.grange_history.answered(time.time(), reply.kind)
+            self.grange_history.answered(now, reply.kind, grange.again_in(reply.kind))
         self.render_grange()                       # a new mark, or the `now` beside them
         if isinstance(self.screen, SettingsScreen):           # its status line says so at once
             self.screen._show_grange_status()

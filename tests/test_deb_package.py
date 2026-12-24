@@ -28,7 +28,7 @@ def test_deb_contains_launcher_host_core_and_runtime_dependencies(built_deb):
     assert "python3-gi" in fields
     assert "gir1.2-vte-3.91" in fields
     assert "x11-utils" in fields
-    assert "curl" in fields and "Recommends: git" in fields
+    assert "curl" in fields and "Recommends: git, libsecret-tools" in fields
     assert "./usr/lib/agent-farm/core/agent-farm-core" in contents
     assert "./usr/lib/agent-farm/VERSION" in contents
     assert "./usr/lib/agent-farm/linux/agent_farm.py" in contents

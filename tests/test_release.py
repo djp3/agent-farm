@@ -342,9 +342,11 @@ def test_linux_ci_and_release_workflows_build_the_versioned_deb():
     assert "agent-farm_$(tr -d '[:space:]' < VERSION)_amd64.deb" in release
 
 
-def test_the_debian_package_brings_curl_and_recommends_git():
+def test_the_debian_package_brings_curl_and_recommends_git_and_the_keyring_tool():
     """Plan limits run the system curl, which Ubuntu's desktop install leaves out; the collector
-    shows each session's branch with git, but works without it."""
+    shows each session's branch with git, but works without it; and the passphrase of the
+    agent-grange key is kept in the keyring through secret-tool, and asked for at each start
+    without it."""
     fields = dict(
         line.split(": ", 1) for line in
         (ROOT / "packaging" / "debian" / "control").read_text().splitlines()
@@ -352,9 +354,10 @@ def test_the_debian_package_brings_curl_and_recommends_git():
     )
     depends = [d.strip() for d in fields["Depends"].split(",")]
     assert "curl" in depends and "git" not in depends
-    assert [r.strip() for r in fields["Recommends"].split(",")] == ["git"]
+    assert [r.strip() for r in fields["Recommends"].split(",")] == ["git", "libsecret-tools"]
     import linux_desktop
     assert linux_desktop.LinuxDesktop.curl == "/usr/bin/curl"
+    assert linux_desktop.SECRET_TOOL == "/usr/bin/secret-tool"
 
 
 def test_the_linux_window_its_desktop_entry_and_its_app_id_share_one_name():

@@ -16,7 +16,7 @@ from collector import Instance
 from expiring import ExpiryScanner
 from settings import Settings
 
-H = grange.HEARTBEAT_S
+H = grange.RETRY_S                  # what an answer covers when the caller names no time
 T0 = datetime(2026, 11, 20, 9, 0).timestamp()
 
 
@@ -250,7 +250,7 @@ def test_with_nothing_reported_in_the_last_day_there_is_no_band(tmp_path, monkey
     _run(tmp_path, monkeypatch, steps, spans=[[old, old + 600, "accepted"]])
 
 
-REPORTING = dict(grange_report=True, grange_owner="octo-cat", grange_patterns=PROJ)
+REPORTING = dict(grange_report=True, grange_owner="octo-cat", grange_lead_agent="mira-barn", grange_patterns=PROJ)
 ONE_SESSION = [Instance(pid=1, session_id="a", name="proj-1 docs", status="busy")]
 
 

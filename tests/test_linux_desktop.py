@@ -44,7 +44,8 @@ def test_every_helper_is_run_by_absolute_path():
     """Nothing is looked up on PATH, where Ubuntu puts the user-writable ~/.local/bin first."""
     source = Path(linux_desktop.__file__).read_text()
     assert "shutil" not in source and "which(" not in source
-    helpers = [linux_desktop.PS, linux_desktop.WMCTRL, linux_desktop.XPROP, *linux_desktop.GIT_CANDIDATES,
+    helpers = [linux_desktop.PS, linux_desktop.WMCTRL, linux_desktop.XPROP, linux_desktop.SECRET_TOOL,
+               *linux_desktop.GIT_CANDIDATES,
                linux_desktop.CHATGPT_APP, *linux_desktop.CODEX_CANDIDATES]
     assert all(os.path.isabs(helper) for helper in helpers)
     assert linux_desktop.PS == collector.PS
@@ -588,3 +589,55 @@ def test_a_shell_left_in_the_sessions_folder_is_not_taken_for_the_session(monkey
     assert linux_desktop._focus_windows(100, "orchard") == ["0x01"]
     windows[0] = ("0x01", 3439, "something else")        # no window has its name: the folder then
     assert linux_desktop._focus_windows(100, "orchard") == ["0x02"]
+
+
+# ---- the secrets agent-farm keeps for itself --------------------------------------
+
+REAL_READ_SECRET, REAL_KEEP_SECRET = linux_desktop.read_secret, linux_desktop.keep_secret   # conftest bars the module's
+
+
+def _secret_tool(monkeypatch, code=0, out="", there=True):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, code, out, "")
+    monkeypatch.setattr(linux_desktop.subprocess, "run", run)
+    monkeypatch.setattr(linux_desktop, "secret_tool", lambda: linux_desktop.SECRET_TOOL if there else "")
+    return calls
+
+
+def test_a_secret_goes_to_the_keyring_on_standard_input_never_on_a_command_line(monkeypatch):
+    calls = _secret_tool(monkeypatch)
+    assert REAL_KEEP_SECRET("grange-key/default/mira-barn", "pâté words") == ""
+    [(cmd, kwargs)] = calls
+    assert cmd == ["/usr/bin/secret-tool", "store", "--label", "agent-farm: grange-key/default/mira-barn",
+                   "service", "agent-farm", "account", "grange-key/default/mira-barn"]
+    assert kwargs["input"] == "pâté words" and "pâté" not in " ".join(cmd)
+
+
+def test_a_secret_is_read_back_from_the_keyring(monkeypatch):
+    calls = _secret_tool(monkeypatch, out="pâté words\n")
+    assert REAL_READ_SECRET("grange-key/default/mira-barn") == (("pâté words",), "")
+    assert calls[0][0] == ["/usr/bin/secret-tool", "lookup", "service", "agent-farm",
+                           "account", "grange-key/default/mira-barn"]
+    _secret_tool(monkeypatch, code=1)
+    assert REAL_READ_SECRET("grange-key/default/mira-barn") == ((), "the keyring holds none")
+    _secret_tool(monkeypatch, code=0, out="")
+    assert REAL_READ_SECRET("grange-key/default/mira-barn") == ((), "the keyring holds none")
+
+
+def test_without_secret_tool_there_is_nowhere_to_keep_a_secret_and_the_desktop_says_so(monkeypatch):
+    calls = _secret_tool(monkeypatch, there=False)
+    assert "secret-tool is not installed" in REAL_KEEP_SECRET("grange-key/default/mira-barn", "hay")
+    assert REAL_READ_SECRET("grange-key/default/mira-barn") == ((), "secret-tool is not installed")
+    assert calls == [] and linux_desktop.LinuxDesktop().secret_store == ""
+    _secret_tool(monkeypatch)
+    assert linux_desktop.LinuxDesktop().secret_store == "your keyring"
+
+
+def test_the_keyring_refusing_or_a_bad_name_is_said_not_raised(monkeypatch):
+    calls = _secret_tool(monkeypatch, code=1)
+    assert REAL_KEEP_SECRET("grange-key/default/mira-barn", "hay") == "the keyring would not take it"
+    assert REAL_KEEP_SECRET("two words", "hay") != "" and REAL_KEEP_SECRET("grange-key/default/mira-barn", "") != ""
+    assert REAL_READ_SECRET("two words")[0] == () and len(calls) == 1
