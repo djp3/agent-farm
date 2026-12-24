@@ -46,17 +46,25 @@ echo "building $DEB on GitHub: $URL"
 # the job ran on and attached the package), and a long watch can lose GitHub partway. So the
 # run is asked how it ended, and while it has not ended, or GitHub has no answer, it is watched
 # again: $ASKS times at the most, a quarter of a minute apart, before giving up on an answer.
+# The answer is what gh writes to its output and nothing else. What it says beside that (a
+# hint, the requests it made when GH_DEBUG is set) goes to a file of its own, for the words at
+# the end if no answer comes: taken in with the answer, it would make a job that succeeded
+# read as one that did not, and a job still running read as over.
 ASKS=20
 ENDED="" WHY=""
+BESIDE=$(mktemp "${TMPDIR:-/tmp}/attach_deb.XXXXXX")
+trap 'rm -f "$BESIDE"' EXIT
 for _ in $(seq "$ASKS"); do
     gh run watch "$RUN" --repo "$REPO" --interval 15 >/dev/null 2>&1 || true
-    # success, failure, cancelled...; nothing while the run is not over
+    # success, failure, cancelled, timed_out...: one word, or nothing while the run is not over
     if ENDED=$(gh run view "$RUN" --repo "$REPO" --json status,conclusion \
-                   --jq 'select(.status == "completed") | .conclusion' 2>&1); then
+                   --jq 'select(.status == "completed") | .conclusion' 2>"$BESIDE") \
+            && [[ $ENDED =~ ^[a-z_]*$ ]]; then
         [ -z "$ENDED" ] || break
         WHY="the run was not over when the watch on it ended"
     else
-        WHY=$ENDED
+        WHY=$(cat "$BESIDE")
+        [ -n "$WHY" ] || WHY=$ENDED         # it answered, but not with how a run ends
         ENDED=""
     fi
     sleep 15
