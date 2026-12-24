@@ -305,23 +305,45 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
 - **Ordering**: attention, activity, started or name.
 - **Report to agent-grange** (off; `g` turns it on and off from anywhere): shares the
   sessions you pick with your team through [agent-grange](https://github.com/djp3/agent-grange),
-  which runs on your computer and passes them on to your teammates' boards. Three things go for
-  each session: its name, its state (busy, waiting, idle, shell, dead or unknown) and your
-  GitHub login as its owner. Nothing from transcripts, no folders, no times. agent-farm
-  sends the whole list whenever it changes and every 20 seconds besides. Turning reporting
-  off sends an empty list, so your sessions leave the boards at once. If agent-farm quits
-  instead, the grange keeps them listed, flagged stale.
+  which runs on your computer and passes them on to your teammates' boards. It needs
+  agent-grange 1.2.0 or later. Three things go for each session: its name, its state (busy,
+  waiting, idle, shell, dead or unknown) and your GitHub login as its account. Nothing from
+  transcripts, no folders, no times.
+
+  A grange takes only what is signed. agent-farm signs the whole list with a key your group's
+  super user makes for this computer, and sends it whenever it changes. Each list says when
+  it expires, five minutes on, and agent-farm signs it again every 100 seconds, so if
+  agent-farm stops without a word your sessions leave the boards within five minutes.
+  Turning reporting off, or quitting, sends an empty list instead, and they leave at once.
   - **Your GitHub login**: the one `gh` is signed in with on github.com, or the one you type
     (Enter saves it). With neither, nothing is sent.
+  - **The lead agent id**: the name this computer's sessions go under on the boards, which
+    is the name its key was made for (lowercase letters, digits and hyphens). Your group's
+    super user picks it when making the key, with `make new-key` in agent-grange, and sends
+    you the key file and its passphrase. Each computer that runs agent-farm needs an id and a
+    key of its own: two under one id would keep replacing each other's lists.
+  - **The key file** is looked for at `~/agent-grange-keys/<group>/<id>/<id>-private.pem`,
+    which is where `make new-key` leaves it; put it there, or name another place as
+    `grange_key_file` in the settings file. The group is `default` unless `grange_group`
+    there says otherwise. agent-farm only reads the file.
+  - **The key file's passphrase**: type it once and press Enter. agent-farm tries the key
+    file with it, and when it opens, keeps it in your Keychain on the Mac, or in your
+    desktop's keyring on Linux (through `secret-tool`, from the `libsecret-tools` package),
+    and clears the field. It is never written to the settings file or the log. Where there
+    is no such place, it is held until agent-farm quits, and asked for again next time.
   - **Which sessions**: a list of regular expressions (Python's syntax), each with its own
     on/off button. A session is sent when its name matches a pattern that is on, anywhere in
     the name unless the pattern is anchored with `^` or `$`; with no patterns, the list is
     empty. A session without a name is never sent. Under each pattern, and under the one you are typing, are a few names it matches,
     drawn from the pattern itself, so `proj-\d+-pr-\d+` shows names like `proj-5-pr-13`.
-  - **How it is going**, under the switch and in the fleet line's tooltip: how many sessions
-    the grange accepted and when, or that no agent-grange is running (`make up` in
-    agent-grange starts it), or that it is out of date until `make update`. agent-farm
-    keeps trying every 20 seconds either way.
+  - **How it is going**, under the fields and in the fleet line's tooltip: how many sessions
+    the grange accepted and when, or what is in the way. On this computer that can be no
+    lead agent id, no key file where it was looked for, or a key file that needs its
+    passphrase. On the grange's side: none is running (`make up` in agent-grange starts
+    it); it is out of date, or older than 1.2.0 (`make update`); it does not carry your
+    group; it remembers no key for this computer yet, which your super user sends with
+    `make new-key` or `make reload-key`; or it remembers another key than the one in your
+    key file. agent-farm keeps trying every 20 seconds either way.
 
   The grange's port is `grange_port` in the settings file: 7788, agent-grange's default.
 
@@ -456,8 +478,9 @@ its shell is gone.
 reported in the last 24 hours: one mark per hour, under that hour's stalk. Turn reporting off
 and the band goes; the hours it was on come back with it when you turn it on again. ● means reporting was on all that hour
 and ◐ part of it; a dim · means it was off. Green means the grange took the list, so the
-sessions were on the boards; yellow, that it was not running, out of date or did not
-answer; red, that it refused the list. Beside the marks, `now` is how many sessions the
+sessions were on the boards; yellow, that it was not running, out of date or too old, did not
+answer, or had no key for this computer yet; red, that it refused the list, does not carry
+your group, or has another key for this computer. Beside the marks, `now` is how many sessions the
 last list the grange took held, or why none went. Only the times and the grange's answers
 are kept for this, in `grange-history.json` beside the settings file, and only for a day.
 
@@ -533,9 +556,14 @@ and when it has a window open); the app-server does not expose a way for agent-f
 particular conversation. See the
 [Codex session sharing guide](docs/codex-session-sharing.md) for setup and event details.
 
-With reporting on, each snapshot's matching sessions go to agent-grange as one `PUT` to
-`http://127.0.0.1:7788/v1/farm`, with a body of `{"agents": [{"owner", "name", "state"}, …]}`.
-The request never leaves your computer. agent-grange carries the list to the rest of the team.
+With reporting on, the matching sessions go to agent-grange as one `PUT` to
+`http://127.0.0.1:7788/v1/statement`: a statement, which is the list
+(`{"github_account", "agent_name", "state"}` for each session) with the lead agent's id, its
+group, two serial numbers and the time it expires, and an ML-DSA-44 signature over all of
+that. Before the first, agent-farm asks the grange which key it remembers for the lead agent
+(`GET /v1/mesh/gossip`), and signs nothing with a key file that is not that key. The
+requests never leave your computer. agent-grange carries the statement to the rest of the
+team, and every grange checks the signature for itself.
 
 The app is a Python program (Textual) running inside a native window; see
 [DEVELOPMENT.md](DEVELOPMENT.md) to run it from source, build the app or cut a release.

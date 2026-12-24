@@ -18,6 +18,7 @@ import pytest
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import mldsa
 
+import desktop
 import grange
 import grange_key
 import linux_desktop
@@ -834,6 +835,13 @@ def test_the_settings_switch_the_login_field_and_g_there(tmp_path, monkeypatch, 
         await pilot.pause(0.3)
         assert app.settings.grange_owner == "" and grange_pushes[-1][1][0]["github_account"] == "octo-cat"
 
+        await pilot.press("g")                             # tab led to the next field, where g is a letter
+        await pilot.pause(0.2)
+        assert switch.value is True and app.screen.query_one("#grange-lead").value == "g"   # over what was there
+        assert app.settings.grange_lead_agent == "mira-barn"       # typed, not saved
+        app.screen.query_one("#grange-lead").value = "mira-barn"
+        switch.focus()
+        await pilot.pause(0.2)
         await pilot.press("g")                             # from a switch, not a field: g flips it
         await pilot.pause(0.3)
         assert switch.value is False and json.loads(p.read_text())["grange_report"] is False
@@ -915,6 +923,21 @@ def _tooltip(app):
     return app.query_one("#fleet").tooltip
 
 
+def _store(monkeypatch, name="the Keychain", says=""):
+    """This system's store of secrets, stood in for: what was kept, as (name, secret). `name`
+    "" is a system with none; `says` is why a secret was not kept."""
+    kept = []
+
+    def keep(self, under, secret):
+        kept.append((under, secret))
+        return says
+
+    here = type(desktop.current())
+    monkeypatch.setattr(here, "secret_store", name)
+    monkeypatch.setattr(here, "keep_secret", keep)
+    return kept
+
+
 def test_without_a_lead_agent_id_nothing_is_pushed_and_the_status_says_why(tmp_path, monkeypatch, grange_pushes):
     app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat", grange_lead_agent="")
 
@@ -949,6 +972,7 @@ def test_a_key_file_that_needs_its_passphrase_waits_for_it_and_then_signs(tmp_pa
         return None, grange_key.KeyProblem("locked", "it needs its passphrase")
 
     monkeypatch.setattr(grange, "open_key", open_key)
+    _store(monkeypatch)
     app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
 
     async def steps(app, pilot):
@@ -956,9 +980,10 @@ def test_a_key_file_that_needs_its_passphrase_waits_for_it_and_then_signs(tmp_pa
         assert grange_pushes == []
         assert opened == [(grange_key.key_file("default", "mira-barn"), "")]    # asked once, not every second
         assert "needs its passphrase" in _tooltip(app)
-        app.grange_passphrase("hay")
+        app.try_grange_passphrase("hay")
         await pilot.pause(0.5)
         assert opened[-1][1] == "hay" and grange_pushes == [(grange.DEFAULT_PORT, EXPECTED)]
+        assert "needs its passphrase" not in app.grange_words()
 
     _run(app, steps)
 
@@ -1075,3 +1100,203 @@ def test_a_bad_lead_agent_or_group_in_the_file_falls_back(tmp_path, monkeypatch)
     assert (s.grange_lead_agent, s.grange_group, s.grange_key_file) == ("mira-barn", "staging", "~/keys/barn.pem")
     s.save()
     assert json.loads(p.read_text())["grange_lead_agent"] == "mira-barn"
+
+
+# ---- the two rows of the settings panel ------------------------------------------------
+
+def _only_hay_opens(monkeypatch, key):
+    tried = []
+
+    def open_key(path, typed="", kept=None):
+        tried.append(typed)
+        if typed == "hay":
+            return key, None
+        return None, grange_key.KeyProblem("wrong passphrase" if typed else "locked", "x")
+
+    monkeypatch.setattr(grange, "open_key", open_key)
+    return tried
+
+
+def test_the_lead_agent_id_is_typed_in_the_panel_and_one_that_is_no_id_is_not_saved(tmp_path, monkeypatch,
+                                                                                   grange_pushes):
+    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat", grange_lead_agent="")
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.2)
+        box = app.screen.query_one("#grange-lead")
+        assert box.value == "" and "lead agent id" in _status(app) and grange_pushes == []
+        box.focus()
+        await pilot.press(*"Mira Barn", "enter")
+        await pilot.pause(0.2)
+        assert "'Mira Barn' is not a lead agent id (1 to 56 lowercase letters" in _status(app)
+        assert app.settings.grange_lead_agent == "" and grange_pushes == []
+        box.value = ""
+        await pilot.press(*"mira-barn")                   # typed, not yet the id
+        await pilot.pause(0.2)
+        assert app.settings.grange_lead_agent == "" and "not a lead agent id" not in _status(app)
+        await pilot.press("enter")
+        await pilot.pause(0.5)
+        assert json.loads(p.read_text())["grange_lead_agent"] == "mira-barn"
+        assert grange_pushes == [(grange.DEFAULT_PORT, EXPECTED)]
+        assert [who.lead_agent for who in grange_pushes.leads] == ["mira-barn"]
+        box.value = "hay-loft"
+        await pilot.press("tab")                          # leaving the field saves it too
+        await pilot.pause(2.5)
+        assert app.settings.grange_lead_agent == "hay-loft"
+        assert [who.lead_agent for who in grange_pushes.leads] == ["mira-barn", "mira-barn", "hay-loft"]
+        await pilot.press("escape")
+
+    _run(app, steps)
+
+
+def test_a_passphrase_typed_in_the_panel_is_tried_kept_when_it_opens_the_key_and_never_left_on_screen(
+        tmp_path, monkeypatch, grange_pushes, grange_test_key):
+    tried = _only_hay_opens(monkeypatch, grange_test_key)
+    kept = _store(monkeypatch)
+    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        box = app.screen.query_one("#grange-passphrase")
+        assert box.password and box.value == ""
+        assert "needs its passphrase" in _status(app) and grange_pushes == []
+        box.focus()
+        await pilot.press(*"straw")
+        await pilot.pause(0.2)
+        assert tried == [""]                              # typing tries nothing
+        await pilot.press("enter")
+        await pilot.pause(0.5)
+        assert _status(app) == "That passphrase does not open the key file."
+        assert kept == [] and box.value == "straw" and grange_pushes == []
+        box.value = ""
+        await pilot.press(*"hay", "tab")                  # leaving the field tries nothing either
+        await pilot.pause(0.3)
+        assert tried == ["", "straw"]
+        box.focus()
+        await pilot.press("enter")
+        await pilot.pause(0.6)
+        assert tried[-1] == "hay" and kept == [("grange-key/default/mira-barn", "hay")]
+        assert box.value == ""                            # not left on screen
+        assert _status(app) == "It opens the key file, and the Keychain keeps it now."
+        assert grange_pushes == [(grange.DEFAULT_PORT, EXPECTED)]
+        await pilot.press("escape")
+
+    _run(app, steps)
+    assert "hay" not in p.read_text() and "straw" not in p.read_text()    # never in the settings file
+
+
+def test_a_passphrase_is_tried_and_kept_with_reporting_off_too(tmp_path, monkeypatch, grange_pushes, grange_test_key):
+    _only_hay_opens(monkeypatch, grange_test_key)
+    kept = _store(monkeypatch)
+    app, _ = _app(tmp_path, monkeypatch, grange_owner="octo-cat")
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        app.screen.query_one("#grange-passphrase").focus()
+        await pilot.press(*"hay", "enter")
+        await pilot.pause(0.6)
+        assert kept == [("grange-key/default/mira-barn", "hay")] and grange_pushes == []
+        assert _status(app) == "It opens the key file, and the Keychain keeps it now."
+        await pilot.press("escape")
+
+    _run(app, steps)
+
+
+def test_a_passphrase_needs_the_lead_agent_id_first(tmp_path, monkeypatch, grange_pushes, grange_test_key):
+    tried = _only_hay_opens(monkeypatch, grange_test_key)
+    kept = _store(monkeypatch)
+    app, _ = _app(tmp_path, monkeypatch, grange_owner="octo-cat", grange_lead_agent="")
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        app.screen.query_one("#grange-passphrase").focus()
+        await pilot.press(*"hay", "enter")
+        await pilot.pause(0.4)
+        assert "Give the lead agent id first" in _status(app) and tried == [] and kept == []
+        await pilot.press("escape")
+
+    _run(app, steps)
+
+
+def test_where_nothing_keeps_a_passphrase_or_the_store_will_not_the_panel_says_it_is_held_for_this_run(
+        tmp_path, monkeypatch, grange_pushes, grange_test_key):
+    for name, says, label, said in [
+            ("", "", "held until agent-farm quits, as nothing here keeps it",
+             "It opens the key file. Nothing here keeps it, so it is held until agent-farm quits."),
+            ("the Keychain", "the Keychain would not take it", "Enter keeps it in the Keychain",
+             "It opens the key file, but the Keychain would not take it, so it is held only until agent-farm quits.")]:
+        _only_hay_opens(monkeypatch, grange_test_key)
+        kept = _store(monkeypatch, name, says)
+        app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+
+        async def steps(app, pilot):
+            await pilot.press("s")
+            await pilot.pause(0.3)
+            assert any(label in str(w.render()) for w in app.screen.query("Label"))
+            app.screen.query_one("#grange-passphrase").focus()
+            await pilot.press(*"hay", "enter")
+            await pilot.pause(0.6)
+            assert _status(app) == said
+            assert (kept == []) == (name == "")                     # no store is never asked to keep one
+            assert grange_pushes[-1] == (grange.DEFAULT_PORT, EXPECTED)   # it signs for this run all the same
+            await pilot.press("escape")
+
+        _run(app, steps)
+        grange_pushes.clear()
+
+
+def test_a_passphrase_for_a_key_file_that_is_not_there_keeps_nothing_and_says_where_it_looked(
+        tmp_path, monkeypatch, grange_pushes):
+    monkeypatch.setattr(grange, "open_key", lambda path, typed="", kept=None:
+                        (None, grange_key.KeyProblem("missing", "there is no such file")))
+    kept = _store(monkeypatch)
+    app, _ = _app(tmp_path, monkeypatch, grange_owner="octo-cat", grange_key_file="/keys/barn-private.pem")
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        app.screen.query_one("#grange-passphrase").focus()
+        await pilot.press(*"hay", "enter")
+        await pilot.pause(0.5)
+        assert _status(app).startswith("Nothing was kept: there is no key file at /keys/barn-private.pem.")
+        assert kept == []
+        await pilot.press("escape")
+
+    _run(app, steps)
+
+
+def test_neither_the_passphrase_nor_the_lead_agent_id_is_ever_logged(tmp_path, monkeypatch, grange_test_key):
+    _only_hay_opens(monkeypatch, grange_test_key)
+    _store(monkeypatch)
+    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat", grange_lead_agent="")
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.2)
+        app.screen.query_one("#grange-lead").focus()
+        await pilot.press(*"mira-barn", "enter")
+        await pilot.pause(0.3)
+        app.screen.query_one("#grange-passphrase").focus()
+        await pilot.press(*"straw", "enter")
+        await pilot.pause(0.4)
+        app.screen.query_one("#grange-passphrase").value = ""
+        await pilot.press(*"hay", "enter")
+        await pilot.pause(0.6)
+        await pilot.click("#grange_report")                 # any later change logs the settings again
+        await pilot.pause(0.3)
+        await pilot.press("escape")
+
+    keep, farm = _Keep(), logging.getLogger("agent_farm")
+    farm.addHandler(keep)
+    try:
+        _run(app, steps)
+    finally:
+        farm.removeHandler(keep)
+    assert json.loads(p.read_text())["grange_lead_agent"] == "mira-barn"
+    assert sum("settings changed" in m for m in keep.said) >= 2
+    assert "the agent-grange key file is open" in keep.said
+    assert not any("mira-barn" in m or "hay" in m or "straw" in m for m in keep.said)
