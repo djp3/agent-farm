@@ -318,8 +318,11 @@ Once the Mac release is out, the script has the Linux package built and attached
 `scripts/attach_deb.sh` runs the **Release** workflow's Linux job on its own, from the tag just
 published, on GitHub's Ubuntu runner (a Mac cannot build the `.deb`). It waits for that run and
 checks that the release then carries `agent-farm_<VERSION>_amd64.deb`, so a release ends with
-both or says what is missing. If the Linux part fails, the Mac release stays out, and the
-script ends with an error that says how to try again:
+both or says what is missing. How the job went is asked of the run itself: GitHub can answer
+"not found" for a run it started a moment ago, and a long watch can lose it partway, so the
+script watches again while the run is not over, and says so, without calling the job failed,
+if GitHub has no answer for five minutes. If the Linux part fails, the Mac release stays out,
+and the script ends with an error that says how to try again:
 
     scripts/attach_deb.sh v0.2.0       # builds the .deb from that tag and attaches it, replacing one already there
 

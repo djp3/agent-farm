@@ -29,14 +29,27 @@ exit 0
 """
 # gh: before publishing there is no such release; once asked for its files (--json), the release
 # lists $ASSETS. The Linux package job's run is 4242, which gh names when it starts it unless
-# $GH_NO_URL; then it is found in the run list, where $OLD_RUN was already. $RUN_FAILS fails it.
+# $GH_NO_URL; then it is found in the run list, where $OLD_RUN was already. Asked how the run
+# ended, it says $RUN_ENDED (success, unless told otherwise), as the real gh does with the
+# script's --jq: nothing while the run is not over. GitHub's bad moments are $WATCH_LOST watches
+# that end with "not found", then $NOT_FOUND askings that do, then $STILL_RUNNING answered with
+# a run that is not over. With $GH_HINTS it has a word to say beside each answer about a run,
+# on its error output, as the real gh does with a hint or under GH_DEBUG.
 GH = NOTES_A_CALL.format(name="gh") + f"""case "$1 $2" in
     "release view")
         case "$*" in *--json*) printf '%s\\n' ${{ASSETS-agent-farm-{VERSION}.zip appcast.xml agent-farm_{VERSION}_amd64.deb}}; exit 0 ;; esac
         exit 1 ;;
     "workflow run") [ -n "${{GH_NO_URL:-}}" ] || echo "https://github.com/djp3/agent-farm/actions/runs/4242"; exit 0 ;;
     "run list") echo "${{OLD_RUN:-}}"; [ "$(grep -c '^gh run list' "$CALLS")" -lt 2 ] || echo 4243; exit 0 ;;
-    "run watch") exit ${{RUN_FAILS:-0}} ;;
+    "run watch")
+        [ "$(grep -c '^gh run watch' "$CALLS")" -gt "${{WATCH_LOST:-0}}" ] && exit 0
+        echo "failed to get run: HTTP 404: Not Found" >&2; exit 1 ;;
+    "run view")
+        n=$(grep -c '^gh run view' "$CALLS")
+        [ "$n" -gt "${{NOT_FOUND:-0}}" ] || {{ echo "HTTP 404: Not Found" >&2; exit 1; }}
+        [ -z "${{GH_HINTS:-}}" ] || echo "hint: gh has a word to say beside its answer" >&2
+        [ "$n" -gt "$(( ${{NOT_FOUND:-0}} + ${{STILL_RUNNING:-0}} ))" ] || exit 0
+        echo "${{RUN_ENDED:-success}}"; exit 0 ;;
 esac
 exit 0
 """
@@ -155,12 +168,106 @@ def test_in_github_actions_the_release_workflows_own_linux_job_attaches_it(relea
     assert release.called("gh release create") and not release.called("gh workflow run")
 
 
-def test_a_failed_linux_job_leaves_the_mac_release_out_and_says_how_to_try_again(release):
-    done = release.run(RUN_FAILS="1")
+RUN_URL = "https://github.com/djp3/agent-farm/actions/runs/4242"
+
+
+@pytest.mark.parametrize("ended", ["failure", "cancelled", "timed_out"])
+def test_a_failed_linux_job_leaves_the_mac_release_out_and_says_how_to_try_again(release, ended):
+    done = release.run(RUN_ENDED=ended)
     assert done.returncode != 0
     assert release.called("gh release create") and not release.called("git push --delete")
-    assert "the Linux package job failed: https://github.com/djp3/agent-farm/actions/runs/4242" in done.stderr
+    assert f"the Linux package job did not succeed ({ended}): {RUN_URL}" in done.stderr
     assert f"try again with: scripts/attach_deb.sh v{VERSION}" in done.stderr
+    assert len(release.called("gh run watch")) == 1              # a job that is over is not watched again
+
+
+def no_waiting(release) -> None:
+    """The script's waits are noted and not sat through."""
+    shim(release.root / "bin" / "sleep", NOTES_A_CALL.format(name="sleep"))
+
+
+def test_a_run_github_cannot_find_yet_is_watched_again_and_not_taken_for_a_failed_job(release):
+    """0.2.42's release ended with "the Linux package job failed": GitHub had answered "not found"
+    for the run it had started a moment before. The job ran on and attached the package."""
+    no_waiting(release)
+    done = release.run(WATCH_LOST="1", NOT_FOUND="1")
+    assert done.returncode == 0, done.stderr
+    assert len(release.called("gh run watch 4242")) == 2 and release.called("sleep") == ["sleep 15"]
+    assert f"attached: {DEB_URL}" in done.stdout
+    assert "Not Found" not in done.stderr and "did not succeed" not in done.stderr
+
+
+def test_a_watch_that_ends_while_the_job_still_runs_is_taken_up_again(release):
+    no_waiting(release)
+    done = release.run(WATCH_LOST="2", STILL_RUNNING="2")
+    assert done.returncode == 0, done.stderr
+    assert len(release.called("gh run watch 4242")) == 3 and f"attached: {DEB_URL}" in done.stdout
+
+
+def test_a_job_that_failed_is_a_failed_job_though_no_watch_on_it_held(release):
+    no_waiting(release)
+    done = release.run(WATCH_LOST="99", RUN_ENDED="failure")
+    assert done.returncode != 0 and f"the Linux package job did not succeed (failure): {RUN_URL}" in done.stderr
+    assert len(release.called("gh run watch")) == 1 and not release.called("sleep")
+
+
+def test_when_github_never_says_how_the_job_went_that_is_said_and_the_job_is_not_called_failed(release):
+    no_waiting(release)
+    done = release.run(WATCH_LOST="99", NOT_FOUND="99")
+    assert done.returncode != 0
+    assert (f"GitHub did not say how the Linux package job went, asked 20 times; it may still be running: {RUN_URL}\n"
+            "The last answer: HTTP 404: Not Found") in done.stderr
+    assert "did not succeed" not in done.stderr
+    assert len(release.called("gh run watch 4242")) == 20 and len(release.called("gh run view 4242")) == 20
+    assert f"its Linux package was not seen attached (why is above); try again with: scripts/attach_deb.sh v{VERSION}" in done.stderr
+
+
+def test_a_run_that_is_never_over_is_given_up_on_with_what_was_last_seen(release):
+    no_waiting(release)
+    done = release.run(WATCH_LOST="99", STILL_RUNNING="99")
+    assert done.returncode != 0 and "did not succeed" not in done.stderr
+    assert "The last answer: the run was not over when the watch on it ended" in done.stderr
+
+
+def test_what_gh_says_beside_its_answer_is_not_taken_for_the_answer(release, tmp_path):
+    """A hint on gh's error output, or its requests under GH_DEBUG, came in with the answer:
+    a job that succeeded read as "success" and more, which is not success."""
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    done = release.run(GH_HINTS="1", TMPDIR=str(scratch))
+    assert done.returncode == 0, done.stderr
+    assert f"attached: {DEB_URL}" in done.stdout and "hint:" not in done.stdout + done.stderr
+    assert list(scratch.iterdir()) == []                         # and nothing of it is left behind
+    done = release.run(GH_HINTS="1", RUN_ENDED="failure", TMPDIR=str(scratch))
+    assert done.returncode != 0
+    assert f"the Linux package job did not succeed (failure): {RUN_URL}" in done.stderr
+    assert "hint:" not in done.stderr and list(scratch.iterdir()) == []
+
+
+def test_a_job_still_running_is_not_called_over_for_what_gh_says_beside_its_answer(release):
+    """With a word beside it, the nothing gh answers for a run that is not over was something,
+    and the watching stopped there with the job called failed."""
+    no_waiting(release)
+    done = release.run(GH_HINTS="1", WATCH_LOST="2", STILL_RUNNING="2")
+    assert done.returncode == 0, done.stderr
+    assert len(release.called("gh run watch 4242")) == 3 and f"attached: {DEB_URL}" in done.stdout
+
+
+def test_when_no_answer_comes_what_gh_said_beside_it_is_what_is_shown(release):
+    no_waiting(release)
+    done = release.run(GH_HINTS="1", WATCH_LOST="99", STILL_RUNNING="99")
+    assert done.returncode != 0 and "the Linux package job did not succeed" not in done.stderr
+    assert "The last answer: the run was not over when the watch on it ended" in done.stderr
+
+
+def test_an_answer_that_is_not_how_a_run_ends_is_no_answer_and_is_shown_as_it_came(release):
+    """More than one word, whatever put it there: never "did not succeed (all of that)"."""
+    no_waiting(release)
+    done = release.run(WATCH_LOST="99", RUN_ENDED="success\nand more beside")
+    assert done.returncode != 0 and "the Linux package job did not succeed" not in done.stderr
+    assert (f"GitHub did not say how the Linux package job went, asked 20 times; it may still be running: {RUN_URL}\n"
+            "The last answer: success\nand more beside") in done.stderr
+    assert len(release.called("gh run view 4242")) == 20
 
 
 def test_a_linux_job_that_attaches_nothing_is_not_taken_for_success(release):

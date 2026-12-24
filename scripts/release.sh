@@ -169,5 +169,5 @@ echo "released: https://github.com/$REPO/releases/tag/$TAG"
 if [ "${GITHUB_ACTIONS:-}" != true ]; then
     step "linux package"
     scripts/attach_deb.sh "$TAG" \
-        || die "the Mac release $TAG is out, but its Linux package is not attached; try again with: scripts/attach_deb.sh $TAG"
+        || die "the Mac release $TAG is out, but its Linux package was not seen attached (why is above); try again with: scripts/attach_deb.sh $TAG"
 fi
