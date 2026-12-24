@@ -1296,14 +1296,14 @@ GRANGE_FULL, GRANGE_PART, GRANGE_OFF = "●", "◐", "·"
 GRANGE_ON_FULL = 0.9                    # this share of an hour on counts as all of it
 GRANGE_LOOK = {"accepted": GREEN,                                            # on the boards
                "out of date": YELLOW, "not running": YELLOW, "no answer": YELLOW,   # yours to fix,
-               "too old": YELLOW, "no key": YELLOW,                                 # or to wait out
+               "too old": YELLOW, "no key": YELLOW, "clock": YELLOW,                # or to wait out
                "refused": RED, "no group": RED, "other key": RED}
 _GRANGE_WORSE = {GREEN: 0, YELLOW: 1, RED: 2}
 GRANGE_TIP = ("Reports to agent-grange, one mark per hour, under that hour's stalk above. "
               "● reporting was on all that hour, ◐ part of it, · off.\n"
               "Green: the grange took the list, so the sessions were on the boards. "
               "Yellow: the grange was not running, out of date or too old (make update), did not "
-              "answer, or had no key for this computer yet. "
+              "answer, had no key for this computer yet, or its clock and this computer's differed. "
               "Red: it refused the list, does not carry your group, or has another key for this computer.\n"
               "now: the sessions in the last list it took, or why it took none.")
 

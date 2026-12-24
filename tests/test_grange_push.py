@@ -439,6 +439,181 @@ def test_an_answer_too_long_to_be_what_a_grange_holds_is_not_read_through(server
     assert g.asked == ["/v1/mesh/gossip?lead_agent=mira-barn&group=default"]
 
 
+# ---- why a grange refused, as it says it (agent-grange's R5.42) ---------------------------
+
+def refusal(reason, error="words for a person", **fields) -> bytes:
+    return json.dumps({"error": error, "refusal_reason": reason, **fields}).encode()
+
+
+def test_a_grange_that_has_taken_a_later_statement_says_which_and_the_next_is_signed_past_it_at_once(server):
+    ahead = int(time.time() * 1000) + 10**9
+    g = server(puts=[(409, refusal("not_newer", key_serial_taken=1, statement_serial_taken=ahead)), (204, b"")])
+    who = lead()
+    who.key_serial = 1                                   # known from before: nothing to ask
+    assert REAL_PUT(g.port, who, AGENTS) == grange.Reply(204)
+    assert g.asked == [] and len(g.got) == 2             # put right without a look, and without a refusal shown
+    assert g.said(1)["signed"]["statement_serial"] == ahead + 1 and checks(g.said(1))
+    assert who.last_serial == ahead + 1 and who.key_serial == 1
+
+
+def test_a_statement_still_not_newer_the_second_time_is_a_refusal_in_the_grange_s_words(server):
+    ahead = int(time.time() * 1000) + 10**9
+    said = refusal("not_newer", "the newest this grange has taken has 1 and more", key_serial_taken=1,
+                   statement_serial_taken=ahead)
+    g = server(409, said)
+    who = lead()
+    who.key_serial = 1
+    reply = REAL_PUT(g.port, who, AGENTS)
+    assert reply == grange.Reply(409, "the newest this grange has taken has 1 and more") and reply.kind == "refused"
+    assert len(g.got) == 2 and who.last_serial > ahead   # tried twice, no more, and the next is past it
+
+
+def test_a_later_statement_under_a_newer_key_means_the_key_was_replaced(server):
+    g = server(key_serial=2, public=OTHER_KEY,
+               puts=[(409, refusal("not_newer", key_serial_taken=2, statement_serial_taken=5))])
+    who = lead()
+    who.key_serial = 1
+    reply = REAL_PUT(g.port, who, AGENTS)
+    assert reply.kind == "other key" and "(key serial 2)" in reply.problem
+    assert len(g.got) == 1 and len(g.asked) == 1         # asked what it holds; signed nothing more
+
+
+def test_a_grange_that_names_another_key_serial_is_asked_what_it_holds_and_signed_for_by_that(server):
+    """The same key under another serial: the statement names the serial the grange remembers."""
+    g = server(key_serial=2, puts=[(409, refusal("key_serial_mismatch", key_serial_remembered=2)), (204, b"")])
+    who = lead()
+    who.key_serial = 1
+    assert REAL_PUT(g.port, who, AGENTS) == grange.Reply(204)
+    assert [json.loads(body)["signed"]["key_serial"] for *_, body in g.got] == [1, 2]
+    assert who.key_serial == 2 and len(g.asked) == 1
+
+
+@pytest.mark.parametrize("reason,how,kind", [
+    ("signature_invalid", dict(public=OTHER_KEY), "other key"),
+    ("key_serial_mismatch", dict(public=OTHER_KEY, key_serial=7), "other key"),
+    ("no_key_entry", dict(entries=[]), "no key"),
+    ("signature_invalid", dict(entries=[]), "no key"),
+])
+def test_a_refusal_about_the_key_is_settled_by_what_the_grange_holds(server, reason, how, kind):
+    g = server(puts=[(403 if reason == "signature_invalid" else 409, refusal(reason, key_serial_remembered=7))], **how)
+    who = lead()
+    who.key_serial = 1
+    reply = REAL_PUT(g.port, who, AGENTS)
+    assert reply.kind == kind and len(g.got) == 1 and len(g.asked) == 1
+    assert who.key_serial is None
+
+
+def test_a_signature_refused_though_the_grange_holds_this_key_is_shown_in_its_words_not_tried_for_ever(server):
+    g = server(403, refusal("signature_invalid", "the signature does not check against the key of mira-barn"))
+    who = lead()
+    reply = REAL_PUT(g.port, who, AGENTS)
+    assert reply == grange.Reply(403, "the signature does not check against the key of mira-barn")
+    assert len(g.got) == 2 and len(g.asked) == 2 and who.key_serial is None
+
+
+def test_a_group_the_grange_does_not_carry_is_named_with_those_it_does(server):
+    g = server(409, refusal("group_not_carried", groups=["default", "staging"]))
+    who = lead(group="barn")
+    who.key_serial = 1
+    reply = REAL_PUT(g.port, who, AGENTS)
+    assert reply.kind == "no group" and reply.problem == "the group 'barn' (it carries 'default' and 'staging')"
+    assert len(g.got) == 1 and g.asked == []
+    for groups, said in [(["default"], " (it carries 'default')"), ([], ""), ("default", ""), (None, ""),
+                         (["a", "b", "c"], " (it carries 'a', 'b' and 'c')"),
+                         (list("abcdefg"), " (it carries 'a', 'b', 'c', 'd' and 3 more)"),
+                         (["ok", "x\n\x1b[31m", 7], " (it carries 'ok' and '?')")]:
+        assert grange._carried({"groups": groups}) == said
+
+
+def test_the_view_of_a_group_not_carried_says_so_itself_and_nothing_more_is_asked(server):
+    g = server(view=(404, refusal("group_not_carried", groups=["default"])))
+    reply = REAL_PUT(g.port, lead(group="staging"), AGENTS)
+    assert reply.kind == "no group" and reply.problem == "the group 'staging' (it carries 'default')"
+    assert g.asked == ["/v1/mesh/gossip?lead_agent=mira-barn&group=staging"] and g.got == []
+
+
+def test_a_grange_that_has_the_group_without_its_super_users_key_takes_nothing_and_says_so(server):
+    words = "the group 'default' with its super user's key, so it takes nothing in that group"
+    view = {"proto": 3, "group": {"name": "default", "group_superuser_public_key_hash": None, "key_entries": []}}
+    g = server(view=(200, json.dumps(view).encode()))
+    reply = REAL_PUT(g.port, lead(), AGENTS)
+    assert reply.kind == "no group" and reply.problem == words and g.got == []
+    g = server(409, refusal("group_without_superuser_key"))
+    who = lead()
+    who.key_serial = 1
+    reply = REAL_PUT(g.port, who, AGENTS)
+    assert reply.kind == "no group" and reply.problem == words and len(g.got) == 1
+
+
+@pytest.mark.parametrize("reason,apart_ms,said", [
+    ("expired", 12 * 60_000 + 400, "refuses the list as already expired: its clock is 12 min ahead of this computer's"),
+    ("expired", 3_725_000, "refuses the list as already expired: its clock is 1 h 2 min ahead of this computer's"),
+    ("expires_too_far_ahead", -(3 * 86_400_000 + 4 * 3_600_000 + 9_000),
+     "refuses the list as expiring too far ahead: its clock is 3 d 4 h behind this computer's"),
+    ("expired", None, "refuses the list as already expired: its clock and this computer's differ"),
+    ("expired", "soon", "refuses the list as already expired: its clock and this computer's differ"),
+])
+def test_a_statement_refused_for_its_time_says_how_far_apart_the_two_clocks_are(server, monkeypatch, reason,
+                                                                               apart_ms, said):
+    at = 1_800_000_000.0
+    monkeypatch.setattr(grange.time, "time", lambda: at)
+    clock = int(at * 1000) + apart_ms if isinstance(apart_ms, int) else apart_ms
+    g = server(409, refusal(reason, expires_at=int(at * 1000) + 300_000, grange_clock=clock))
+    who = lead()
+    who.key_serial = 1
+    reply = REAL_PUT(g.port, who, AGENTS)
+    assert reply.kind == "clock" and reply.problem == said
+    assert len(g.got) == 1 and g.asked == [] and who.key_serial == 1    # nothing about the key to ask
+
+
+@pytest.mark.parametrize("seconds,said", [(0, "0 s"), (40.4, "40 s"), (60, "1 min"), (61, "1 min 1 s"),
+                                          (3600, "1 h"), (3725, "1 h 2 min"), (86400, "1 d"), (90000, "1 d 1 h"),
+                                          (10 * 86400 + 59, "10 d")])
+def test_a_length_of_time_in_its_two_largest_units(seconds, said):
+    assert grange._span(seconds) == said
+
+
+def test_a_reason_not_known_here_is_shown_by_its_words(server):
+    g = server(409, refusal("quota_of_the_moon", "the moon is full"))
+    who = lead()
+    reply = REAL_PUT(g.port, who, AGENTS)
+    assert reply == grange.Reply(409, "the moon is full") and reply.kind == "refused"
+    assert len(g.got) == 1 and who.key_serial is None    # and the next push asks what the grange holds
+    for code, reason in ((400, "malformed"), (413, "body_too_large")):
+        g = server(code, refusal(reason, "as the grange worded it"))
+        who = lead()
+        assert REAL_PUT(g.port, who, AGENTS) == grange.Reply(code, "as the grange worded it")
+        assert who.key_serial == 1                       # nothing about the key was refused
+
+
+@pytest.mark.parametrize("fields", [
+    dict(reason="not_newer"), dict(reason="not_newer", key_serial_taken="1", statement_serial_taken=5),
+    dict(reason="not_newer", key_serial_taken=1, statement_serial_taken=-5),
+    dict(reason="not_newer", key_serial_taken=1, statement_serial_taken=True),
+    dict(reason="not_newer", key_serial_taken=1, statement_serial_taken=1 << 60),
+    dict(reason="key_serial_mismatch", key_serial_remembered="x"), dict(reason="group_not_carried", groups=7),
+    dict(reason=7), dict(reason=["not_newer"]), dict(reason=None),
+])
+def test_a_refusal_whose_fields_are_not_what_they_should_be_is_an_answer_never_an_error(server, fields):
+    g = server(409, refusal(fields.pop("reason"), **fields))
+    who = lead()
+    who.key_serial = 1
+    reply = REAL_PUT(g.port, who, AGENTS)
+    assert reply.kind in grange.KINDS and reply.kind != "accepted" and 1 <= len(g.got) <= 2
+    assert who.last_serial <= int(time.time() * 1000) + 5
+
+
+def test_on_the_way_out_asking_the_grange_again_gets_only_the_time_it_is_given_too(monkeypatch):
+    who = lead()                                         # the key serial is not known: it asks first
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        began = time.monotonic()
+        reply = REAL_PUT(s.getsockname()[1], who, [], grange.FAREWELL_S, 0.2)
+        took = time.monotonic() - began
+    assert reply.kind == "no answer" and "0.2" in reply.problem and took < 1.0
+
+
 def _free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -600,7 +775,11 @@ def test_the_status_says_what_happened(monkeypatch):
              "user sends it (make new-key or make reload-key in agent-grange)."),
             (grange.Reply(200, "another key for mira-barn in the group default (key serial 2)", found="other key"),
              "remembers another key for mira-barn in the group default (key serial 2), and not the key in "
-             "this key file.")]:
+             "this key file."),
+            (grange.Reply(409, "refuses the list as already expired: its clock is 12 min ahead of this computer's",
+                          found="clock"),
+             "the grange on port 7788 refuses the list as already expired: its clock is 12 min ahead of this "
+             "computer's.")]:
         r.done(reply, T + 20, 7788)
         words = r.words(True, "", 7788, T + 21)
         assert said in words and words.startswith("On, but ") and words.endswith("Trying again every 20 s.")
@@ -638,7 +817,8 @@ def test_the_log_notes_each_change_of_answer_once_and_never_a_session_or_who_sig
         grange.Reply(200, "no key for mira-barn in the group default", found="no key"),
         grange.Reply(200, "another key for mira-barn in the group default (key serial 2)", found="other key"),
         grange.Reply(404, "the group 'staging' (it carries 'default')", found="no group"),
-        grange.Reply(404, found="too old"), grange.Reply(503)]
+        grange.Reply(404, found="too old"), grange.Reply(503),
+        grange.Reply(409, "refuses the list as already expired: its clock is 12 min ahead", found="clock")]
     with caplog.at_level(logging.INFO, logger="agent_farm.grange"):
         for t, reply in enumerate(replies):
             r.next_push([{"github_account": "octo-cat", "agent_name": secret, "state": "busy"}], T + t * 300)
@@ -652,7 +832,9 @@ def test_the_log_notes_each_change_of_answer_once_and_never_a_session_or_who_sig
                         "agent-grange on port 7788 does not carry the group in the settings",
                         "agent-grange on port 7788 is older than agent-grange 1.2.0 and takes no statement "
                         "until make update",
-                        "agent-grange on port 7788 is out of date (503) until make update"]
+                        "agent-grange on port 7788 is out of date (503) until make update",
+                        "agent-grange on port 7788 refuses the statement for its time: its clock and this "
+                        "computer's differ"]
     assert not any(secret in m or "octo-cat" in m or "mira-barn" in m or "staging" in m for m in messages)
 
 

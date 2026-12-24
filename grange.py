@@ -78,7 +78,23 @@ REPLY_MAX = 64 * 1024   # bytes of an answer read, for its {"error": ...}
 VIEW_MAX = 1024 * 1024  # bytes of what a grange holds of a lead agent: a key entry and a statement at most
 # Reply.kind. The history file holds them, so one is never renamed.
 KINDS = ("accepted", "out of date", "not running", "no answer", "refused",
-         "too old", "no group", "no key", "other key")
+         "too old", "no group", "no key", "other key", "clock")
+# Why a grange refused, as it says it (agent-grange's R5.42): a code under REASON beside the
+# words under "error", with each number the refusal speaks of in a field of its own. These
+# are the ones a statement or a view can get that agent-farm does something about; any
+# other is shown by its words.
+REASON = "refusal_reason"
+GROUP_NOT_CARRIED = "group_not_carried"             # with "groups", the names it does carry
+GROUP_WITHOUT_KEY = "group_without_superuser_key"
+NO_KEY_ENTRY = "no_key_entry"
+KEY_SERIAL_MISMATCH = "key_serial_mismatch"         # with "key_serial_remembered"
+SIGNATURE_INVALID = "signature_invalid"
+EXPIRED = "expired"                                 # these two with "expires_at" and "grange_clock"
+TOO_FAR_AHEAD = "expires_too_far_ahead"
+NOT_NEWER = "not_newer"                             # with "key_serial_taken" and "statement_serial_taken"
+ABOUT_THE_KEY = (NO_KEY_ENTRY, KEY_SERIAL_MISMATCH, SIGNATURE_INVALID)    # what the grange holds is not what was thought
+SETTLED = (GROUP_NOT_CARRIED, GROUP_WITHOUT_KEY, EXPIRED, TOO_FAR_AHEAD)  # nothing about the key to ask again
+GROUPS_SHOWN = 4                                    # names of the groups a grange carries, in a status
 HISTORY_KEEP_S = 25 * 3600   # the chart's day, and an hour to spare
 HISTORY_SAVE_S = 60.0        # a span that only grows is saved at most this often
 # A GitHub login: letters, digits and single hyphens or underscores, not at either end, at most
@@ -280,12 +296,18 @@ def again_in(kind: str) -> float:
     return RESIGN_S if kind == "accepted" else RETRY_S
 
 
-def _error_in(data: bytes) -> str:
-    """The "error" of a {"error": "..."} answer, made safe to show on one line."""
+def _said(data: bytes) -> dict:
+    """The JSON object of an answer, or {} when it is not one."""
     try:
-        e = json.loads(data).get("error")
+        said = json.loads(data)
     except Exception:
-        return ""
+        return {}
+    return said if isinstance(said, dict) else {}
+
+
+def _words(said: dict) -> str:
+    """The "error" of a refusal, made safe to show on one line."""
+    e = said.get("error")
     return " ".join(e.split())[:200] if isinstance(e, str) else ""
 
 
@@ -364,24 +386,29 @@ def _json(code: int | None, data: bytes, most: int) -> dict | None:
     return said if isinstance(said, dict) else None
 
 
-def look(port: int, group: str, lead_agent: str) -> Held | Reply:
+def look(port: int, group: str, lead_agent: str, limit: float | None = None) -> Held | Reply:
     """Ask the grange what it holds of the lead agent: GET /v1/mesh/gossip, which answers
     with the key entry it remembers and the serials of the newest statement it has taken
     (agent-grange's R5.36). Asking changes nothing there. A Reply when there is nothing to
     sign against, its kind saying why: the grange is not running, out of date or too old, it
     does not carry the group, or it remembers no key for the lead agent. Never raises."""
     path = f"/v1/mesh/gossip?lead_agent={lead_agent}"
-    code, data, problem = _call(port, "GET", f"{path}&group={group}", most=VIEW_MAX)
+    code, data, problem = _call(port, "GET", f"{path}&group={group}", most=VIEW_MAX, limit=limit)
     if code is None or code == 503:
         return Reply(code, problem if code is None else "")
     said = _json(code, data, VIEW_MAX)
     if said is None:
         if code == 200:                 # whatever answers on that port, it is not saying what a grange says
             return Reply(None, "an answer that is not a grange's")
-        return _why_not(port, group, code, _error_in(data) or problem)
+        refusal = _said(data)
+        if refusal.get(REASON) == GROUP_NOT_CARRIED:
+            return Reply(code, f"the group {_shown(group)}{_carried(refusal)}", found="no group")
+        return _why_not(port, group, code, _words(refusal) or problem, limit)
     about = said.get("group")
     if not _whole(said.get("proto")) or said["proto"] < PROTO or not isinstance(about, dict):
         return Reply(code, found="too old")
+    if about.get("group_superuser_public_key_hash", "") is None:    # it has the group, and no key to check with
+        return Reply(code, _no_superuser_key(group), found="no group")
     entries = about.get("key_entries")
     for e in entries if isinstance(entries, list) else []:
         signed = e.get("signed") if isinstance(e, dict) else None
@@ -398,13 +425,14 @@ def look(port: int, group: str, lead_agent: str) -> Held | Reply:
     return Reply(code, f"no key for {lead_agent} in the group {group}", found="no key")
 
 
-def _why_not(port: int, group: str, code: int, problem: str) -> Reply:
-    """Why the grange would not show what it holds. One that does not carry the group answers
-    404 (R5.19), but so does one from before the route, and one from before 1.2.0 answers 400
-    for want of what it used to be asked. GET /v1/mesh tells them apart without reading
-    anyone's English: it gives the protocol the grange speaks, and the group it carries when
-    it carries one."""
-    c, data, _ = _call(port, "GET", "/v1/mesh", most=VIEW_MAX)
+def _why_not(port: int, group: str, code: int, problem: str, limit: float | None = None) -> Reply:
+    """Why a grange that gave no reason would not show what it holds. A 1.2.0 grange that does
+    not carry the group says so with a reason (look() has dealt with that); one from before
+    the reasons answers 404 for it, but so does one from before the route, and one from before
+    1.2.0 answers 400 for want of what it used to be asked. GET /v1/mesh tells them apart
+    without reading anyone's English: it gives the protocol the grange speaks, and the group
+    it carries when it carries one."""
+    c, data, _ = _call(port, "GET", "/v1/mesh", most=VIEW_MAX, limit=limit)
     mesh = _json(c, data, VIEW_MAX)
     if c == 404 or (mesh is not None and (not _whole(mesh.get("proto")) or mesh["proto"] < PROTO)):
         return Reply(code, found="too old")
@@ -419,6 +447,23 @@ def _why_not(port: int, group: str, code: int, problem: str) -> Reply:
 def _shown(name: str) -> str:
     """A group's name as a grange gave it, safe on one line."""
     return repr(name if grange_key.ID.fullmatch(name) else "?")
+
+
+def _carried(said: dict) -> str:
+    """The groups a refusal says the grange does carry, as " (it carries 'a' and 'b')"; ""
+    when it names none."""
+    names = said.get("groups")
+    names = [_shown(n) for n in names if isinstance(n, str)] if isinstance(names, list) else []
+    if not names:
+        return ""
+    shown, more = names[:GROUPS_SHOWN], len(names) - GROUPS_SHOWN
+    last = f"{more} more" if more > 0 else shown.pop()
+    return f" (it carries {', '.join(shown) + ' and ' if shown else ''}{last})"
+
+
+def _no_superuser_key(group: str) -> str:
+    """A grange that has the group and no super user key for it: what it "does not carry"."""
+    return f"the group {_shown(group)} with its super user's key, so it takes nothing in that group"
 
 
 class Lead:
@@ -439,38 +484,94 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
     wrong is an answer, and the next push goes on schedule.
 
     The statement names the serial of the key that signed it, which is the grange's to say:
-    the first push, and the one after any the grange would not take, begins by asking what
-    the grange holds (look()). That also catches a key file that is not the key the grange
-    remembers before anything is signed with it. The statement's own serial has only to rise
-    (R4.19): it is the time in milliseconds, or one past the last signed or the newest the
-    grange has taken, whichever is highest, so a restart, a clock set back and a grange that
-    has taken a later one are all the same case."""
+    the first push, and the one after any the grange would not take for its key, begins by
+    asking what the grange holds (look()). That also catches a key file that is not the key
+    the grange remembers before anything is signed with it. The statement's own serial has
+    only to rise (R4.19): it is the time in milliseconds, or one past the last signed or the
+    newest the grange has taken, whichever is highest, so a restart, a clock set back and a
+    grange that has taken a later one are all the same case.
+
+    A refusal says why as a code (_refused()). Two kinds are put right here and now, once,
+    so that they never reach the status line: a grange that has taken a later statement says
+    which, and the next is signed past it; and one that names another key serial, or no key,
+    or a signature that does not check, is asked again what it holds, which either gives the
+    serial to sign with or says the key file is not the grange's key."""
     taken = 0
-    if lead.key_serial is None:
-        held = look(port, lead.group, lead.lead_agent)
-        if isinstance(held, Reply):
-            return held
-        if held.public_key != lead.key.public:
-            return Reply(200, f"another key for {lead.lead_agent} in the group {lead.group} "
-                              f"(key serial {held.key_serial})", found="other key")
-        lead.key_serial, taken = held.key_serial, held.statement_serial
-    now = int(time.time() * 1000)
-    serial = max(now, lead.last_serial + 1, taken + 1)
-    try:
-        body = grange_key.statement(lead.key, lead.group, lead.lead_agent, lead.key_serial, serial,
-                                    now + int(stands_s * 1000), agents)
-    except ValueError:
-        lead.key_serial = None
-        return Reply(None, "a serial or a time past what a grange takes")
-    lead.last_serial = serial
-    code, data, problem = _call(port, "PUT", "/v1/statement", body, limit=limit)
-    if code is None or code == 204:
-        return Reply(code, problem if code is None else "")
-    if code == 404:                     # no such route: a grange from before 1.2.0
-        return Reply(code, found="too old")
-    if code in (403, 409):              # the key or the serials are not what was thought:
-        lead.key_serial = None          # ask again before the next
-    return Reply(code, _error_in(data) or problem)
+    for last_try in (False, True):
+        if lead.key_serial is None:
+            held = look(port, lead.group, lead.lead_agent, limit)
+            if isinstance(held, Reply):
+                return held
+            if held.public_key != lead.key.public:
+                return Reply(200, f"another key for {lead.lead_agent} in the group {lead.group} "
+                                  f"(key serial {held.key_serial})", found="other key")
+            lead.key_serial, taken = held.key_serial, max(taken, held.statement_serial)
+        now = int(time.time() * 1000)
+        serial = max(now, lead.last_serial + 1, taken + 1)
+        try:
+            body = grange_key.statement(lead.key, lead.group, lead.lead_agent, lead.key_serial, serial,
+                                        now + int(stands_s * 1000), agents)
+        except ValueError:
+            lead.key_serial = None
+            return Reply(None, "a serial or a time past what a grange takes")
+        lead.last_serial = serial
+        code, data, problem = _call(port, "PUT", "/v1/statement", body, limit=limit)
+        if code is None or code == 204:
+            return Reply(code, problem if code is None else "")
+        if code == 404:                     # no such route: a grange from before 1.2.0
+            return Reply(code, found="too old")
+        said = _said(data)
+        reason, again = said.get(REASON), False
+        if reason == NOT_NEWER and said.get("key_serial_taken") == lead.key_serial \
+                and _whole(said.get("statement_serial_taken")):
+            taken = said["statement_serial_taken"]      # sign past it
+            lead.last_serial, again = max(lead.last_serial, taken), True
+        elif reason in ABOUT_THE_KEY or reason == NOT_NEWER:
+            lead.key_serial, again = None, True         # ask what it holds, and sign by that
+        elif reason not in SETTLED and code in (403, 409):
+            lead.key_serial = None                      # no reason given, or one not known here: the
+        if last_try or not again:                       # next push asks first
+            return _refused(lead, code, said, _words(said) or problem, now)
+    raise AssertionError("unreachable")     # the second try always returns
+
+
+def _refused(lead: Lead, code: int, said: dict, words: str, signed_at: int) -> Reply:
+    """What a refusal of a statement comes to, from its reason (agent-grange's R5.42). One
+    with no reason, or a reason not known here, is shown by its words, as R5.42 asks."""
+    reason = said.get(REASON)
+    if reason == GROUP_NOT_CARRIED:
+        return Reply(code, f"the group {_shown(lead.group)}{_carried(said)}", found="no group")
+    if reason == GROUP_WITHOUT_KEY:
+        return Reply(code, _no_superuser_key(lead.group), found="no group")
+    if reason == NO_KEY_ENTRY:
+        return Reply(code, f"no key for {lead.lead_agent} in the group {lead.group}", found="no key")
+    if reason in (EXPIRED, TOO_FAR_AHEAD):
+        return Reply(code, _clocks(reason, said.get("grange_clock"), signed_at), found="clock")
+    return Reply(code, words)
+
+
+def _clocks(reason: str, grange_clock: object, signed_at: int) -> str:
+    """A statement refused for its time, as the words after "the grange on port N": by how
+    much the grange's clock and this computer's differ, which is what such a refusal means
+    when the statement was signed a moment ago to stand five minutes. The grange read its
+    clock a moment after this computer read its own, which a difference of minutes is not
+    about. Both times are milliseconds since 1970."""
+    what = "as already expired" if reason == EXPIRED else "as expiring too far ahead"
+    if not _whole(grange_clock):
+        return f"refuses the list {what}: its clock and this computer's differ"
+    apart = grange_clock - signed_at
+    return (f"refuses the list {what}: its clock is {_span(abs(apart) / 1000)} "
+            f"{'ahead of' if apart > 0 else 'behind'} this computer's")
+
+
+def _span(seconds: float) -> str:
+    """A length of time in its two largest units: 40 s, 12 min, 1 h 2 min, 3 d 4 h."""
+    s = int(round(seconds))
+    for size, unit, part, small in ((86400, "d", 3600, "h"), (3600, "h", 60, "min"), (60, "min", 1, "s")):
+        if s >= size:
+            rest = (s % size) // part
+            return f"{s // size} {unit}" + (f" {rest} {small}" if rest else "")
+    return f"{s} s"
 
 
 def secret_name(group: str, lead_agent: str) -> str:
@@ -620,6 +721,8 @@ class Reporter:
         if r.kind == "other key":
             return (f"On, but the grange on port {port} remembers {r.problem}, and not the key in "
                     f"this key file. {again}")
+        if r.kind == "clock":
+            return f"On, but the grange on port {port} {r.problem}. {again}"
         if r.kind == "refused":
             return f"On, but the grange refused the statement ({r.code}: {r.problem}). {again}"
         return f"On, but the push to port {port} failed ({r.problem}). {again}"
@@ -629,7 +732,8 @@ _LOG = {"out of date": "is out of date (503) until make update",
         "too old": "is older than agent-grange 1.2.0 and takes no statement until make update",
         "no group": "does not carry the group in the settings",
         "no key": "remembers no key for this lead agent",
-        "other key": "remembers another key for this lead agent than the one in the key file"}
+        "other key": "remembers another key for this lead agent than the one in the key file",
+        "clock": "refuses the statement for its time: its clock and this computer's differ"}
 
 
 class History:

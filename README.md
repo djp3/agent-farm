@@ -342,8 +342,9 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
     passphrase. On the grange's side: none is running (`make up` in agent-grange starts
     it); it is out of date, or older than 1.2.0 (`make update`); it does not carry your
     group; it remembers no key for this computer yet, which your super user sends with
-    `make new-key` or `make reload-key`; or it remembers another key than the one in your
-    key file. agent-farm keeps trying every 20 seconds either way.
+    `make new-key` or `make reload-key`; it remembers another key than the one in your
+    key file; or its clock and this computer's differ, by how much. agent-farm keeps trying
+    every 20 seconds either way.
 
   The grange's port is `grange_port` in the settings file: 7788, agent-grange's default.
 
@@ -479,7 +480,7 @@ reported in the last 24 hours: one mark per hour, under that hour's stalk. Turn 
 and the band goes; the hours it was on come back with it when you turn it on again. ● means reporting was on all that hour
 and ◐ part of it; a dim · means it was off. Green means the grange took the list, so the
 sessions were on the boards; yellow, that it was not running, out of date or too old, did not
-answer, or had no key for this computer yet; red, that it refused the list, does not carry
+answer, had no key for this computer yet, or kept another time than this computer; red, that it refused the list, does not carry
 your group, or has another key for this computer. Beside the marks, `now` is how many sessions the
 last list the grange took held, or why none went. Only the times and the grange's answers
 are kept for this, in `grange-history.json` beside the settings file, and only for a day.
