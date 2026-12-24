@@ -134,6 +134,22 @@ class Desktop(ABC):
         credentials file, and so does the caller; with no store there is only the file."""
         return None, "Claude Code credentials file not found"
 
+    secret_store: str = ""          # where keep_secret() keeps one ("the Keychain"); "" for nowhere
+
+    def read_secret(self, name: str) -> tuple[tuple[str, ...], str]:
+        """A secret agent-farm kept under this name with keep_secret(), from the system's own
+        store: (the forms it may have come back in, why not), the first empty when there is
+        none. More than one form when the store may have written the secret another way than
+        it was given; the caller tries each. The store may ask the user first, so never on
+        the thread that draws."""
+        return (), "there is nowhere on this system that keeps one"
+
+    def keep_secret(self, name: str, secret: str) -> str:
+        """Keep a secret under a name in the system's own store, in place of the one already
+        there: "" when it is kept, else why not. The secret is never put on a command line,
+        where any program could read it. Never on the thread that draws."""
+        return "there is nowhere on this system for agent-farm to keep it"
+
     def read_process_table(self) -> list[Proc] | None:
         """Every process, the quickest way this system has, terminals included; None when there
         is no such way here. It may raise: process_table() has another way."""

@@ -771,3 +771,79 @@ def test_open_is_absolute_and_git_has_a_way_to_get_it(monkeypatch):
     assert ITerm2Map().activate("com.example.app") == (True, "")
     assert all(cmd[0].startswith("/") for cmd in calls), calls
     assert "xcode-select --install" in mac_desktop.MacDesktop.git_install_hint
+
+
+# ---- the secrets agent-farm keeps for itself --------------------------------------
+
+REAL_READ_SECRET, REAL_KEEP_SECRET = mac_desktop.read_secret, mac_desktop.keep_secret   # conftest bars the module's
+
+
+def _security(monkeypatch, code=0, out=""):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, code, out, "")
+    monkeypatch.setattr(mac_desktop.subprocess, "run", run)
+    return calls
+
+
+def test_a_secret_goes_to_security_on_its_standard_input_as_hex_never_on_a_command_line(monkeypatch):
+    calls = _security(monkeypatch)
+    secret = 'pâté "quoted" \\back; rm -rf'
+    assert REAL_KEEP_SECRET("grange-key/default/mira-barn", secret) == ""
+    [(cmd, kwargs)] = calls
+    assert cmd == ["/usr/bin/security", "-i"]             # nothing of the secret, in any form
+    assert kwargs["input"] == ("add-generic-password -U -s agent-farm -a grange-key/default/mira-barn "
+                               f"-X {secret.encode().hex()}\n")
+    assert kwargs["input"].count("\n") == 1 and "pâté" not in kwargs["input"]
+
+
+@pytest.mark.parametrize("name", ["", "two words", 'a"b', "a;b", "a\nb", "a\\b", "$HOME", "ü", "a" * 201])
+def test_a_name_that_would_not_go_into_a_command_as_one_word_is_refused_unrun(monkeypatch, name):
+    calls = _security(monkeypatch)
+    assert REAL_KEEP_SECRET(name, "hay") != "" and REAL_READ_SECRET(name)[0] == ()
+    assert REAL_KEEP_SECRET("grange-key/default/mira-barn", "") != ""       # and nothing is not a secret
+    assert calls == []
+
+
+def test_keeping_a_secret_says_when_the_keychain_would_not_take_it(monkeypatch):
+    _security(monkeypatch, code=2)
+    assert REAL_KEEP_SECRET("grange-key/default/mira-barn", "hay") == "the Keychain would not take it"
+
+    def gone(cmd, **kwargs):
+        raise FileNotFoundError(cmd[0])
+    monkeypatch.setattr(mac_desktop.subprocess, "run", gone)
+    assert REAL_KEEP_SECRET("grange-key/default/mira-barn", "hay") == "the security tool is missing"
+
+
+def test_a_secret_is_read_back_in_each_form_security_may_print_it(monkeypatch):
+    calls = _security(monkeypatch, out="plain ascii words\n")
+    assert REAL_READ_SECRET("grange-key/default/mira-barn") == (("plain ascii words",), "")
+    assert calls[0][0] == ["/usr/bin/security", "find-generic-password", "-s", "agent-farm",
+                           "-a", "grange-key/default/mira-barn", "-w"]
+    _security(monkeypatch, out="pâté 牧场".encode().hex() + "\n")       # not plain ASCII: printed as hex
+    forms, why = REAL_READ_SECRET("grange-key/default/mira-barn")
+    assert forms == ("pâté 牧场".encode().hex(), "pâté 牧场") and why == ""
+    _security(monkeypatch, out="6869\n")                               # hex digits that may be the secret itself
+    assert REAL_READ_SECRET("grange-key/default/mira-barn")[0] == ("6869", "hi")
+    _security(monkeypatch, out="cafe\n")                               # hex that is not text: the one form
+    assert REAL_READ_SECRET("grange-key/default/mira-barn")[0] == ("cafe",)
+    _security(monkeypatch, out="abc\n")                                # an odd count is not hex of anything
+    assert REAL_READ_SECRET("grange-key/default/mira-barn")[0] == ("abc",)
+
+
+def test_no_secret_kept_and_a_keychain_that_would_not_give_it_are_told_apart(monkeypatch):
+    _security(monkeypatch, code=44)
+    assert REAL_READ_SECRET("grange-key/default/mira-barn") == ((), "the Keychain holds none")
+    _security(monkeypatch, code=51)
+    assert REAL_READ_SECRET("grange-key/default/mira-barn") == ((), "the Keychain would not give it")
+
+
+def test_the_mac_keeps_secrets_in_the_keychain_and_a_test_cannot_reach_it():
+    mac = mac_desktop.MacDesktop()
+    assert mac.secret_store == "the Keychain"
+    with pytest.raises(pytest.fail.Exception):
+        mac.read_secret("grange-key/default/mira-barn")
+    with pytest.raises(pytest.fail.Exception):
+        mac.keep_secret("grange-key/default/mira-barn", "hay")

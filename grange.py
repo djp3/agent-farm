@@ -8,13 +8,18 @@ anchored with ^ or $.
 
 samples() draws a few strings a pattern matches, for the settings panel to show beside it.
 
-The push (agent-grange's docs/requirements.md, 4.1 and 5.1): PUT http://127.0.0.1:<port>/v1/farm
-with {"agents": [{"owner", "name", "state"}, ...]}, the whole list each time, on every change
-and at least every 30 seconds; after 60 seconds without one the grange marks this farm stale
-on every teammate's board. Only those three strings leave the machine. The owner is the
-user's GitHub login, the name and state are the session's as the monitor shows them.
-report() picks the entries on the UI thread (reported() needs its timer there), Reporter
-decides when a push is due, and put_farm() sends it from a worker thread.
+The push (agent-grange's docs/requirements.md, 4.5 and 5.1, from release 1.2.0): PUT
+http://127.0.0.1:<port>/v1/statement with a statement, the whole list of agents, each with
+github_account, agent_name and state, under the name of a lead agent and with that lead
+agent's signature (grange_key.py). agent-farm is the lead agent for this computer's sessions.
+A grange keeps no timer for it: a statement says when it expires, and one that is not signed
+again by then takes its sessions off every teammate's board. So a push goes on every change,
+RESIGN_S after the last the grange took, and RETRY_S after one it did not. Only those three
+strings of a session leave the machine. The account is the user's GitHub login, the name and
+state are the session's as the monitor shows them. report() picks the agents on the UI thread
+(reported() needs its timer there), Reporter decides when a push is due, and put_statement()
+signs and sends it from a worker thread, after look() has asked the grange which key it
+remembers for the lead agent.
 
 Python's re has no time limit, and some patterns backtrack catastrophically: (a+)+b on a
 long run of a's tries every way to split it. So every search here runs under a timer
@@ -44,6 +49,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+import grange_key
+
 from re import _constants as sre      # the parse tree re builds; stable in practice, and
 from re import _parser as sre_parse   # samples() gives up quietly if it ever changes
 
@@ -58,12 +65,20 @@ DECIDED_MAX = 4096      # remembered (pattern, name) answers; past it they are a
 
 HOST = "127.0.0.1"      # the grange listens on loopback only
 DEFAULT_PORT = 7788     # GRANGE_PORT in the grange's .env
-HEARTBEAT_S = 20.0      # the grange asks for a push at least every 30 s and calls 60 s stale
-TIMEOUT_S = 3.0         # for one push in all: connecting, sending and the whole answer
+PROTO = 3               # the protocol of agent-grange 1.2.0, the first that takes a statement
+LIFETIME_S = 300.0      # how long a statement stands: its sessions leave the boards this long after the last
+RESIGN_S = 100.0        # a statement the grange took is signed again after this, a third of its life (R4.20)
+RETRY_S = 20.0          # and one it did not take is tried again after this
+FAREWELL_S = 30.0       # the life of the empty statement that turning reporting off sends
+QUIT_LIMIT_S = 1.0      # and the time that statement gets on the way out, when agent-farm quits
+TIMEOUT_S = 3.0         # for one request in all: connecting, sending and the whole answer
 FIELD_MAX = 256         # bytes in each string the grange accepts
-AGENTS_MAX = 200        # entries in one push
+AGENTS_MAX = 200        # agents in one statement
 REPLY_MAX = 64 * 1024   # bytes of an answer read, for its {"error": ...}
-KINDS = ("accepted", "out of date", "not running", "no answer", "refused")   # Reply.kind
+VIEW_MAX = 1024 * 1024  # bytes of what a grange holds of a lead agent: a key entry and a statement at most
+# Reply.kind. The history file holds them, so one is never renamed.
+KINDS = ("accepted", "out of date", "not running", "no answer", "refused",
+         "too old", "no group", "no key", "other key")
 HISTORY_KEEP_S = 25 * 3600   # the chart's day, and an hour to spare
 HISTORY_SAVE_S = 60.0        # a span that only grows is saved at most this often
 # A GitHub login: letters, digits and single hyphens or underscores, not at either end, at most
@@ -221,10 +236,10 @@ def _fit(s: str) -> str:
 
 def report(sessions, entries: list[dict], owner: str,
            budget: float = MATCH_BUDGET_S) -> tuple[list[dict], int]:
-    """The push's entries: one per session whose name a pattern that is on matches, in the
-    order given, each with exactly owner, name and state; and how many sessions matched.
-    Past AGENTS_MAX the rest are left out, since the grange would refuse the whole list.
-    A session without a name is never sent: a board finds the pull request from the name.
+    """The statement's agents: one per session whose name a pattern that is on matches, in the
+    order given, each with exactly github_account, agent_name and state; and how many sessions
+    matched. Past AGENTS_MAX the rest are left out, since the grange would refuse the whole
+    list. A session without a name is never sent: a board finds the pull request from the name.
     Names not checked yet get `budget` seconds in all (and a slow search its TIME_LIMIT_S
     past it); one still unchecked then is left out until a later call has checked it.
     `sessions` are anything with .name and .status. Call it on the main thread (reported())."""
@@ -232,21 +247,25 @@ def report(sessions, entries: list[dict], owner: str,
     picked = [s for s in sessions if s.name
               and not (getattr(s, "is_codex", False) and s.status == "unknown")
               and _matches(s.name, entries, deadline)]
-    agents = [{"owner": _fit(owner), "name": _fit(s.name), "state": _fit(s.status)}
+    agents = [{"github_account": _fit(owner), "agent_name": _fit(s.name), "state": _fit(s.status)}
               for s in picked[:AGENTS_MAX]]
     return agents, len(picked)
 
 
 @dataclass(frozen=True)
 class Reply:
-    """How one push went: the HTTP status, or None when nothing answered, and what went wrong
-    in a few words ("" when the grange took the list)."""
+    """How one push went: the HTTP status, or None when nothing answered; what went wrong in a
+    few words ("" when the grange took the statement); and `found`, the kind of trouble when
+    it took a look at what the grange holds to tell (the status alone says "refused")."""
     code: int | None
     problem: str = ""
+    found: str = ""
 
     @property
     def kind(self) -> str:
-        """The reply's sort, for the status line; the log notes only a change of kind."""
+        """The reply's sort, one of KINDS, for the status line; the log notes only a change of kind."""
+        if self.found:
+            return self.found
         if self.code == 204:
             return "accepted"
         if self.code == 503:
@@ -254,6 +273,11 @@ class Reply:
         if self.code is None:
             return "not running" if self.problem == "not running" else "no answer"
         return "refused"
+
+
+def again_in(kind: str) -> float:
+    """How long after an answer of this kind the next push is due, when the list stays the same."""
+    return RESIGN_S if kind == "accepted" else RETRY_S
 
 
 def _error_in(data: bytes) -> str:
@@ -265,17 +289,20 @@ def _error_in(data: bytes) -> str:
     return " ".join(e.split())[:200] if isinstance(e, str) else ""
 
 
-def put_farm(port: int, agents: list[dict]) -> Reply:
-    """Send the list to the grange on this Mac and say how it went. Never raises: a grange that
-    isn't running, is out of date or refuses the list is an answer like any other, and the
-    next push goes on schedule. http.client rather than urllib, so no proxy setting can route
-    it anywhere else; a bytes body always goes with Content-Length, never chunked.
+def _call(port: int, method: str, path: str, body: bytes | None = None,
+          most: int = REPLY_MAX, limit: float | None = None) -> tuple[int | None, bytes, str]:
+    """One request to the grange on this computer: (status, up to `most` + 1 bytes of the
+    answer, its reason), or (None, b"", what went wrong). Never raises: a grange that isn't
+    running or doesn't answer is an answer like any other. http.client rather than urllib, so
+    no proxy setting can route it anywhere else; a bytes body always goes with Content-Length,
+    never chunked.
 
-    TIMEOUT_S bounds the whole push, not just each wait: a timer shuts the connection down
-    when it runs out, which wakes a read that is blocked on it, so a grange that answers a
-    byte at a time can't hold the push (and so every push after it, one being out at a time)."""
-    body = json.dumps({"agents": agents}, ensure_ascii=False, separators=(",", ":")).encode()
-    conn = http.client.HTTPConnection(HOST, port, timeout=TIMEOUT_S)
+    `limit` (TIMEOUT_S when none is given) bounds the whole request, not just each wait: a
+    timer shuts the connection down when it runs out, which wakes a read that is blocked on
+    it, so a grange that answers a byte at a time can't hold the push (and so every push after
+    it, one being out at a time)."""
+    limit = TIMEOUT_S if limit is None else limit
+    conn = http.client.HTTPConnection(HOST, port, timeout=limit)
     late, lock = threading.Event(), threading.Lock()
 
     def cut() -> None:
@@ -287,42 +314,230 @@ def put_farm(port: int, agents: list[dict]) -> Reply:
                 except OSError:
                     pass
 
-    timer = threading.Timer(TIMEOUT_S, cut)
+    timer = threading.Timer(limit, cut)
     timer.daemon = True
     timer.start()
+    headers = {"Connection": "close"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
     try:
-        conn.request("PUT", "/v1/farm", body=body,
-                     headers={"Content-Type": "application/json", "Connection": "close"})
+        conn.request(method, path, body=body, headers=headers)
         if late.is_set():               # ran out while connecting, before there was a socket to cut
             raise TimeoutError
         r = conn.getresponse()
-        data = r.read(REPLY_MAX)
+        data = r.read(most + 1)
     except ConnectionRefusedError:
-        return Reply(None, "not running")
+        return None, b"", "not running"
     except (OSError, http.client.HTTPException, ValueError) as e:   # ValueError: a port out of range
         if late.is_set() or isinstance(e, TimeoutError):
-            return Reply(None, f"no answer in {TIMEOUT_S:g} s")
-        return Reply(None, getattr(e, "strerror", None) or type(e).__name__)
+            return None, b"", f"no answer in {limit:g} s"
+        return None, b"", getattr(e, "strerror", None) or type(e).__name__
     finally:
         with lock:
             timer.cancel()
             conn.close()
-    if r.status == 204:
-        return Reply(204)
-    return Reply(r.status, _error_in(data) or r.reason or "")
+    return r.status, data, r.reason or ""
+
+
+@dataclass(frozen=True)
+class Held:
+    """What a grange holds of one lead agent: the serial and the public key of the key entry
+    it remembers, and the serial of the newest statement it has taken under that key, 0 when
+    it has taken none."""
+    key_serial: int
+    public_key: str
+    statement_serial: int
+
+
+def _whole(n: object) -> bool:
+    return isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= grange_key.SERIAL_MAX
+
+
+def _json(code: int | None, data: bytes, most: int) -> dict | None:
+    """A 200 answer's JSON object, or None for anything else."""
+    if code != 200 or len(data) > most:
+        return None
+    try:
+        said = json.loads(data)
+    except Exception:
+        return None
+    return said if isinstance(said, dict) else None
+
+
+def look(port: int, group: str, lead_agent: str) -> Held | Reply:
+    """Ask the grange what it holds of the lead agent: GET /v1/mesh/gossip, which answers
+    with the key entry it remembers and the serials of the newest statement it has taken
+    (agent-grange's R5.36). Asking changes nothing there. A Reply when there is nothing to
+    sign against, its kind saying why: the grange is not running, out of date or too old, it
+    does not carry the group, or it remembers no key for the lead agent. Never raises."""
+    path = f"/v1/mesh/gossip?lead_agent={lead_agent}"
+    code, data, problem = _call(port, "GET", f"{path}&group={group}", most=VIEW_MAX)
+    if code is None or code == 503:
+        return Reply(code, problem if code is None else "")
+    said = _json(code, data, VIEW_MAX)
+    if said is None:
+        if code == 200:                 # whatever answers on that port, it is not saying what a grange says
+            return Reply(None, "an answer that is not a grange's")
+        return _why_not(port, group, code, _error_in(data) or problem)
+    about = said.get("group")
+    if not _whole(said.get("proto")) or said["proto"] < PROTO or not isinstance(about, dict):
+        return Reply(code, found="too old")
+    entries = about.get("key_entries")
+    for e in entries if isinstance(entries, list) else []:
+        signed = e.get("signed") if isinstance(e, dict) else None
+        if not isinstance(signed, dict) or signed.get("lead_agent") != lead_agent:
+            continue
+        serial, public = signed.get("key_serial"), signed.get("public_key")
+        if not _whole(serial) or serial < 1 or not isinstance(public, str):
+            continue
+        digest = about.get("lead_agent_digest")
+        newest = digest.get(lead_agent) if isinstance(digest, dict) else None
+        taken = newest[1] if (isinstance(newest, list) and len(newest) == 2 and all(map(_whole, newest))
+                              and newest[0] == serial) else 0
+        return Held(serial, public, taken)
+    return Reply(code, f"no key for {lead_agent} in the group {group}", found="no key")
+
+
+def _why_not(port: int, group: str, code: int, problem: str) -> Reply:
+    """Why the grange would not show what it holds. One that does not carry the group answers
+    404 (R5.19), but so does one from before the route, and one from before 1.2.0 answers 400
+    for want of what it used to be asked. GET /v1/mesh tells them apart without reading
+    anyone's English: it gives the protocol the grange speaks, and the group it carries when
+    it carries one."""
+    c, data, _ = _call(port, "GET", "/v1/mesh", most=VIEW_MAX)
+    mesh = _json(c, data, VIEW_MAX)
+    if c == 404 or (mesh is not None and (not _whole(mesh.get("proto")) or mesh["proto"] < PROTO)):
+        return Reply(code, found="too old")
+    carried = mesh.get("group") if mesh is not None else None
+    if code == 404 or (isinstance(carried, str) and carried != group):
+        named = (f" (it carries {_shown(carried)})"
+                 if isinstance(carried, str) and carried != group else "")
+        return Reply(code, f"the group {_shown(group)}{named}", found="no group")
+    return Reply(code, problem)
+
+
+def _shown(name: str) -> str:
+    """A group's name as a grange gave it, safe on one line."""
+    return repr(name if grange_key.ID.fullmatch(name) else "?")
+
+
+class Lead:
+    """The lead agent agent-farm speaks as: its group, its id and its key, and what the grange
+    has said of them. It belongs to the push's worker thread, and one push is out at a time
+    (Reporter), so no two threads use it at once."""
+
+    def __init__(self, group: str, lead_agent: str, key: grange_key.Key) -> None:
+        self.group, self.lead_agent, self.key = group, lead_agent, key
+        self.key_serial: int | None = None      # of the key's entry, once the grange has been asked
+        self.last_serial = 0                    # the statement serial last signed
+
+
+def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = LIFETIME_S,
+                  limit: float | None = None) -> Reply:
+    """Sign the list as the lead agent's statement, to stand for `stands_s` seconds, and put
+    it to the grange on this computer; say how it went. Never raises: every way it can go
+    wrong is an answer, and the next push goes on schedule.
+
+    The statement names the serial of the key that signed it, which is the grange's to say:
+    the first push, and the one after any the grange would not take, begins by asking what
+    the grange holds (look()). That also catches a key file that is not the key the grange
+    remembers before anything is signed with it. The statement's own serial has only to rise
+    (R4.19): it is the time in milliseconds, or one past the last signed or the newest the
+    grange has taken, whichever is highest, so a restart, a clock set back and a grange that
+    has taken a later one are all the same case."""
+    taken = 0
+    if lead.key_serial is None:
+        held = look(port, lead.group, lead.lead_agent)
+        if isinstance(held, Reply):
+            return held
+        if held.public_key != lead.key.public:
+            return Reply(200, f"another key for {lead.lead_agent} in the group {lead.group} "
+                              f"(key serial {held.key_serial})", found="other key")
+        lead.key_serial, taken = held.key_serial, held.statement_serial
+    now = int(time.time() * 1000)
+    serial = max(now, lead.last_serial + 1, taken + 1)
+    try:
+        body = grange_key.statement(lead.key, lead.group, lead.lead_agent, lead.key_serial, serial,
+                                    now + int(stands_s * 1000), agents)
+    except ValueError:
+        lead.key_serial = None
+        return Reply(None, "a serial or a time past what a grange takes")
+    lead.last_serial = serial
+    code, data, problem = _call(port, "PUT", "/v1/statement", body, limit=limit)
+    if code is None or code == 204:
+        return Reply(code, problem if code is None else "")
+    if code == 404:                     # no such route: a grange from before 1.2.0
+        return Reply(code, found="too old")
+    if code in (403, 409):              # the key or the serials are not what was thought:
+        lead.key_serial = None          # ask again before the next
+    return Reply(code, _error_in(data) or problem)
+
+
+def secret_name(group: str, lead_agent: str) -> str:
+    """What the key file's passphrase is kept under in the system's store (Desktop.keep_secret)."""
+    return f"grange-key/{group}/{lead_agent}"
+
+
+def open_key(path: Path, typed: str = "", kept=None) -> tuple[grange_key.Key | None, grange_key.KeyProblem | None]:
+    """Open the lead agent's key file, as (key, None) or (None, why not): with the passphrase
+    typed this run when there is one, else with the one the system's store keeps. `kept` reads
+    that one (it returns the forms it may come back in, as Desktop.read_secret does) and is
+    called only when the file turns out to need a passphrase that `typed` isn't, so a file
+    that is missing, or has none, never has the store asked. Reading the store and opening the
+    file can each take a while: never on the thread that draws."""
+    try:
+        return grange_key.load(path, typed), None
+    except grange_key.KeyProblem as e:
+        problem = e
+    for form in kept() if kept is not None and problem.kind in ("locked", "wrong passphrase") else ():
+        if form and form != typed:
+            try:
+                return grange_key.load(path, form), None
+            except grange_key.KeyProblem as e:
+                problem = e
+    return None, problem
+
+
+def not_ready(owner: str, lead_agent: str, path: Path | None = None,
+              problem: grange_key.KeyProblem | None = None) -> str:
+    """Why nothing can be signed yet, as the words after "On, but"; "" when there is an owner,
+    a lead agent id and a key. `problem` is what opening the key file at `path` came to."""
+    if not owner:
+        return "nothing is sent until there is a GitHub login to send as the owner."
+    if not lead_agent:
+        return ("nothing is sent until this computer has a lead agent id: the name its sessions "
+                "go under, which your group's super user makes a key for.")
+    if problem is None:
+        return ""
+    where = str(path)
+    home = str(Path.home())
+    if where == home or where.startswith(home + os.sep):
+        where = "~" + where[len(home):]
+    if problem.kind == "missing":
+        return (f"there is no key file at {where}. Your group's super user makes one "
+                "(make new-key in agent-grange) and sends it to you.")
+    if problem.kind == "locked":
+        return f"the key file {where} needs its passphrase."
+    if problem.kind == "wrong passphrase":
+        return f"the passphrase given for the key file {where} does not open it."
+    return f"the key file {where} cannot be used: {problem}."
 
 
 class Reporter:
-    """When to push, decided on the UI thread. Give next_push() each snapshot's entries (None
-    while reporting is off): it returns the list to send now, or None. Give done() the answer.
+    """When to push, decided on the UI thread. Give next_push() each snapshot's agents (None
+    while reporting is off, or while there is nothing to sign with): it returns the list to
+    sign and send now, or None. Give done() the answer. Times are the clock's (time.time()),
+    because a statement expires by the clock: after the computer has slept, the time that
+    passed counts.
 
     One push is out at a time, so they reach the grange in the order they were made. A push
-    is due when the list changed in any way but order (the grange ignores order), or
-    HEARTBEAT_S after the last one, answered or not: a grange that is down is tried again on
-    that schedule. The heartbeat rides on the snapshots, so a monitor that stops taking them
-    stops pushing, and the grange marks it stale as it should. Turning reporting off sends
-    one empty list, so the boards drop these sessions at once instead of keeping them
-    flagged stale."""
+    is due when the list changed in any way but order (a grange holds a reordered list to be
+    the same one), RESIGN_S after one the grange took, so that the statement is signed again
+    well before it expires, or RETRY_S after one it did not take, answered or not: a grange
+    that is down is tried again on that schedule. All of it rides on the snapshots, so a
+    monitor that stops taking them stops signing, and its sessions leave the boards when the
+    last statement expires. Turning reporting off sends one empty list, for the caller to
+    give a short life, so the boards drop these sessions at once."""
 
     def __init__(self) -> None:
         self.sent: tuple | None = None      # the last list sent, as _key(); None while off
@@ -330,13 +545,13 @@ class Reporter:
         self.out = False                    # a push is on its way
         self.reply: Reply | None = None     # the last answer, and when it came
         self.reply_at = 0.0
-        self.count = 0                      # entries in the last push answered
+        self.count = 0                      # agents in the last push answered
         self.matched = 0                    # sessions that matched for it (more past AGENTS_MAX)
         self._out_counts = (0, 0)           # the same for the push on its way, until its answer
 
     @staticmethod
     def _key(agents: list[dict]) -> tuple:
-        return tuple(sorted((a["owner"], a["name"], a["state"]) for a in agents))
+        return tuple(sorted((a["github_account"], a["agent_name"], a["state"]) for a in agents))
 
     def next_push(self, agents: list[dict] | None, now: float, matched: int = 0) -> list[dict] | None:
         if self.out:
@@ -348,7 +563,8 @@ class Reporter:
             self.sent, agents, matched = None, [], 0
         else:
             key = self._key(agents)
-            if key == self.sent and now - self.last_try < HEARTBEAT_S:
+            wait = again_in(self.reply.kind) if self.reply is not None else RETRY_S
+            if key == self.sent and 0 <= now - self.last_try < wait:    # below 0: the clock was set back
                 return None
             if self.sent is None:           # just turned on: an answer from before says nothing now
                 self.reply = None
@@ -360,29 +576,31 @@ class Reporter:
     def done(self, reply: Reply, now: float, port: int) -> None:
         self.out = False
         if self.reply is None or reply.kind != self.reply.kind:
+            said = _LOG.get(reply.kind)
             if reply.kind == "accepted":
-                log.info("agent-grange on port %d took the report", port)
+                log.info("agent-grange on port %d took the statement", port)
             elif reply.kind == "not running":
-                log.info("no agent-grange on port %d; trying every %g s", port, HEARTBEAT_S)
-            elif reply.kind == "out of date":
-                log.warning("agent-grange on port %d is out of date (503) until make update", port)
+                log.info("no agent-grange on port %d; trying every %g s", port, RETRY_S)
+            elif said:                      # these say which lead agent, so the log has its own words
+                log.warning("agent-grange on port %d %s", port, said)
             else:
                 log.warning("agent-grange on port %d: %s %s", port, reply.code or "", reply.problem)
         self.reply, self.reply_at = reply, now
         self.count, self.matched = self._out_counts     # the words describe this push, answered
 
-    def words(self, on: bool, owner: str, port: int, now: float) -> str:
-        """The state of reporting in a sentence, for the settings panel and the fleet tooltip."""
+    def words(self, on: bool, waiting_for: str, port: int, now: float) -> str:
+        """The state of reporting in a sentence, for the settings panel and the fleet tooltip.
+        `waiting_for` is not_ready()'s: why nothing can be signed, or ""."""
         if not on:
             return "Off: nothing is sent."
-        if not owner:
-            return "On, but nothing is sent until there is a GitHub login to send as the owner."
-        r, again = self.reply, f"Trying again every {HEARTBEAT_S:g} s."
+        if waiting_for:
+            return f"On, but {waiting_for}"
+        r, again = self.reply, f"Trying again every {RETRY_S:g} s."
         if r is None:
             return f"On: sending to port {port}…"
         if r.kind == "accepted":
-            age = now - self.reply_at
-            s = (f"On: {self.count} session{'' if self.count == 1 else 's'} sent to port {port}, "
+            age = max(0.0, now - self.reply_at)
+            s = (f"On: {self.count} session{'' if self.count == 1 else 's'} signed and sent to port {port}, "
                  f"accepted {'just now' if age < 2 else f'{age:.0f} s ago'}.")
             if self.matched > self.count:
                 s += f" {self.matched - self.count} more match, past the grange's limit of {AGENTS_MAX}."
@@ -391,16 +609,34 @@ class Reporter:
             return f"On, but no agent-grange is running on port {port} (make up starts it). {again}"
         if r.kind == "out of date":
             return f"On, but the grange takes nothing until make update brings it up to date. {again}"
+        if r.kind == "too old":
+            return (f"On, but the grange on port {port} is older than agent-grange 1.2.0, the first to take "
+                    f"what this agent-farm sends (make update brings it up to date). {again}")
+        if r.kind == "no group":
+            return f"On, but the grange on port {port} does not carry {r.problem}. {again}"
+        if r.kind == "no key":
+            return (f"On, but the grange on port {port} remembers {r.problem}. Your group's super user "
+                    f"sends it (make new-key or make reload-key in agent-grange). {again}")
+        if r.kind == "other key":
+            return (f"On, but the grange on port {port} remembers {r.problem}, and not the key in "
+                    f"this key file. {again}")
         if r.kind == "refused":
-            return f"On, but the grange refused the list ({r.code}: {r.problem}). {again}"
+            return f"On, but the grange refused the statement ({r.code}: {r.problem}). {again}"
         return f"On, but the push to port {port} failed ({r.problem}). {again}"
+
+
+_LOG = {"out of date": "is out of date (503) until make update",
+        "too old": "is older than agent-grange 1.2.0 and takes no statement until make update",
+        "no group": "does not carry the group in the settings",
+        "no key": "remembers no key for this lead agent",
+        "other key": "remembers another key for this lead agent than the one in the key file"}
 
 
 class History:
     """When reporting was on and how the grange answered, for the chart under agents at work:
     spans [start, end, kind] in wall-clock seconds, kind being a Reply.kind. An answered push
-    covers the HEARTBEAT_S after it, when the next one is due. A push within two heartbeats
-    of the last continues its span when the answer is of the same kind, and ends it and starts
+    covers the time until the next one is due. A push within twice that time of the last
+    continues its span when the answer is of the same kind, and ends it and starts
     the next when not; a longer gap (the monitor quit, the Mac slept) starts a new one, and so
     does any push after reporting was turned off (stopped()), however soon: `closed` says the
     last span was ended that way. A restart is not an end, so a span carries on across one.
@@ -435,18 +671,19 @@ class History:
         self.closed = data.get("closed") is True
         self._unsaved = self._prune(time.time())     # the file loses them at its next save too
 
-    def answered(self, now: float, kind: str) -> bool:
-        """A push made while reporting was on got this answer. True when a span began or ended,
-        which the chart shows; a span that only grows is left to its regular redraw."""
+    def answered(self, now: float, kind: str, covers: float = RETRY_S) -> bool:
+        """A push made while reporting was on got this answer, which covers the time until the
+        next is due (again_in(kind)). True when a span began or ended, which the chart shows; a
+        span that only grows is left to its regular redraw."""
         last = self.spans[-1] if self.spans else None
-        if last is not None and not self.closed and last[0] <= now <= last[1] + HEARTBEAT_S:
+        if last is not None and not self.closed and last[0] <= now <= last[1] + covers:
             if last[2] == kind:
-                last[1] = now + HEARTBEAT_S
+                last[1] = now + covers
                 self._prune(now)                 # a span can grow for days: what it outlives goes
                 self._save(now)
                 return False
             last[1] = now
-        self.spans.append([now, now + HEARTBEAT_S, kind])
+        self.spans.append([now, now + covers, kind])
         self.closed = False
         self._prune(now)
         self._save(now, force=True)
