@@ -17,6 +17,11 @@ it the seed is taken from whichever of the forms holds one. A file wrapped some 
 refused, never handed to the library to try: make new-key writes no other, and the library
 does whatever work such a file asks of it (_other_wrapper()).
 
+Every call to a grange is signed as well, the ones that only read included (call_text() and
+call_headers()): a grange of 1.4.0 answers nothing else, since its port may be opened to
+other computers. That is agent-grange's draft for 1.4.0, section 5.7, which waits for
+approval; every name it proposes is in the constants below, so a change there is one here.
+
 Signatures are ML-DSA-44 as FIPS 204 gives it: over the text itself, with an empty context
 string. Two signatures of one text differ, so a test checks one rather than comparing it.
 
@@ -48,6 +53,11 @@ SIG_BYTES = 2420                # and a signature
 SEED_BYTES = 32                 # what a private key is made from
 EXPANDED_BYTES = 2560           # the private key made from it
 KEYS_DIR = "agent-grange-keys"  # in the home folder: where make new-key leaves a key (R8.16)
+CALL_FIRST_LINE = "agent-grange call v1"    # of the text a call's signature covers (R5.45)
+SIGNER_KIND = "lead_agent"      # the kind of key agent-farm signs a call with: its statements' own
+# The six headers a signed call carries (R5.44), in the order they are written.
+CALL_GROUP, CALL_KIND, CALL_ID = "Grange-Group", "Grange-Signer-Kind", "Grange-Signer-Id"
+CALL_SERIAL, CALL_AT, CALL_SIG = "Grange-Key-Serial", "Grange-Signed-At", "Grange-Signature"
 KEY_FILE_MAX = 64 * 1024        # bytes of a key file read; one is under 4 KB
 ROUNDS_MAX = 10_000_000         # PBKDF2 rounds a file may ask for; openssl writes 2048
 
@@ -291,3 +301,29 @@ def statement(key: Key, group: str, lead_agent: str, key_serial: int, statement_
                                   "expires_at": expires_at, "agents": agents},
                        "sig": base64.b64encode(sig).decode("ascii")},
                       ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def call_text(group: str, lead_agent: str, key_serial: int, signed_at: int, method: str, target: str,
+              body: bytes | None = None) -> bytes:
+    """The text a call's signature covers (R5.45): nine lines, each ended by a line feed. The
+    first is the call's own, so the signature of a call is that of no statement; then the
+    group, the kind of key, the lead agent id and its key serial, the time of signing in
+    milliseconds, the method in capitals, the request target exactly as the request line has
+    it (the path, and the query when there is one), and the SHA-256 of the body as it is
+    sent, which for a call with none is the SHA-256 of nothing. So a signature made for one
+    call serves no other."""
+    rows = [CALL_FIRST_LINE, group, SIGNER_KIND, lead_agent, f"{key_serial:d}", f"{signed_at:d}",
+            method.upper(), target, hashlib.sha256(body or b"").hexdigest()]
+    return ("\n".join(rows) + "\n").encode("utf-8")
+
+
+def call_headers(key: Key, group: str, lead_agent: str, key_serial: int, signed_at: int, method: str,
+                 target: str, body: bytes | None = None) -> dict[str, str]:
+    """The six headers that sign one call to a grange (R5.44): which key signed it, when, and
+    the signature over call_text() in base64. ValueError for a number a grange would refuse."""
+    for n in (key_serial, signed_at):
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= SERIAL_MAX:
+            raise ValueError("a serial or a time out of range")
+    sig = key.sign(call_text(group, lead_agent, key_serial, signed_at, method, target, body))
+    return {CALL_GROUP: group, CALL_KIND: SIGNER_KIND, CALL_ID: lead_agent, CALL_SERIAL: f"{key_serial:d}",
+            CALL_AT: f"{signed_at:d}", CALL_SIG: base64.b64encode(sig).decode("ascii")}
