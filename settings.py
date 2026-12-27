@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 import grange
+import grange_key
 from apppaths import data_dir
 
 log = logging.getLogger("agent_farm.settings")
@@ -42,6 +43,14 @@ class Settings:
     # the settings panel logs on every change: the log carries no login.
     grange_owner: str = field(default="", repr=False)
     grange_port: int = grange.DEFAULT_PORT   # GRANGE_PORT in the grange's .env (edit here; not in the panel)
+    # The lead agent these sessions go under, and its group: the names the group's super user
+    # made this computer's key for (make new-key in agent-grange). "" sends nothing. The id and
+    # the key file's path can hold a person's name, so they stay out of repr() like the login.
+    grange_lead_agent: str = field(default="", repr=False)
+    grange_group: str = grange_key.DEFAULT_GROUP
+    # The key file; "" looks where make new-key leaves one (grange_key.key_file). Its
+    # passphrase is never kept here: see Desktop.keep_secret.
+    grange_key_file: str = field(default="", repr=False)
 
     @classmethod
     def path(cls) -> Path:
@@ -82,6 +91,14 @@ class Settings:
         if isinstance(s.grange_port, bool) or not 0 < s.grange_port < 65536:
             log.warning("grange_port in %s is not a port; using %d", p.name, grange.DEFAULT_PORT)
             s.grange_port = grange.DEFAULT_PORT
+        if s.grange_lead_agent and not grange_key.ID.fullmatch(s.grange_lead_agent):
+            log.warning("grange_lead_agent in %s is not a lead agent id (%s); nothing is sent without one",
+                        p.name, grange_key.ID_WORDS)
+            s.grange_lead_agent = ""
+        if not grange_key.ID.fullmatch(s.grange_group):
+            log.warning("grange_group in %s is not a group's name (%s); using %r",
+                        p.name, grange_key.ID_WORDS, grange_key.DEFAULT_GROUP)
+            s.grange_group = grange_key.DEFAULT_GROUP
         return s
 
     def save(self) -> None:

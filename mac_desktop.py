@@ -184,6 +184,61 @@ def read_keychain(service: str, account: str) -> tuple[str | None, str]:
     return None, "Keychain access declined"
 
 
+SECRET_SERVICE = "agent-farm"   # the Keychain items agent-farm keeps for itself
+SECRET_NAME = re.compile(r"[A-Za-z0-9._/-]{1,200}")     # what a name may be: it goes into a command
+SECRET_TIMEOUT_S = 30
+
+
+def read_secret(name: str) -> tuple[tuple[str, ...], str]:
+    """A secret keep_secret() put in the Keychain, as (forms, why not). `security` prints a
+    secret that is not plain ASCII as hex digits, and one that is plain as it stands, so what
+    comes back as an even run of hex digits may be either: both are given, the text first."""
+    if not SECRET_NAME.fullmatch(name):
+        return (), "not a name a secret is kept under"
+    cmd = [SECURITY, "find-generic-password", "-s", SECRET_SERVICE, "-a", name, "-w"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=KEYCHAIN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return (), "the Keychain did not answer"
+    except OSError:
+        return (), "the security tool is missing"
+    if r.returncode == 44:              # errSecItemNotFound
+        return (), "the Keychain holds none"
+    if r.returncode != 0:
+        return (), "the Keychain would not give it"
+    said = r.stdout[:-1] if r.stdout.endswith("\n") else r.stdout
+    forms = [said]
+    if said and len(said) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", said):
+        try:
+            forms.append(bytes.fromhex(said).decode("utf-8"))
+        except ValueError:
+            pass
+    return tuple(forms), ""
+
+
+def keep_secret(name: str, secret: str) -> str:
+    """Put a secret in the Keychain under a name, in place of the one there; "" when done.
+    It goes to `security` on its standard input, as the hex of its bytes, never as an argument:
+    a command line can be read by any program on the Mac, and hex needs no quoting. The item is
+    made by `security`, so `security` reads it back without macOS asking."""
+    if not SECRET_NAME.fullmatch(name):
+        return "that is not a name a secret can be kept under"
+    if not secret:
+        return "there is nothing to keep"
+    line = f"add-generic-password -U -s {SECRET_SERVICE} -a {name} -X {secret.encode('utf-8').hex()}\n"
+    try:
+        r = subprocess.run([SECURITY, "-i"], input=line, capture_output=True, text=True,
+                           timeout=SECRET_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return "the Keychain did not answer"
+    except OSError:
+        return "the security tool is missing"
+    if r.returncode != 0:
+        log.info("keeping a secret in the Keychain failed (exit %d)", r.returncode)
+        return "the Keychain would not take it"
+    return ""
+
+
 # --------------------------------------------------------------------------- #
 # iTerm2 mapping
 # --------------------------------------------------------------------------- #
@@ -652,6 +707,14 @@ class MacDesktop(Desktop):
 
     def read_sign_in(self) -> tuple[str | None, str]:
         return read_keychain(keychain_service(), keychain_account())
+
+    secret_store = "the Keychain"
+
+    def read_secret(self, name: str) -> tuple[tuple[str, ...], str]:
+        return read_secret(name)
+
+    def keep_secret(self, name: str, secret: str) -> str:
+        return keep_secret(name, secret)
 
     def read_process_table(self) -> list[Proc]:
         return read_process_table()

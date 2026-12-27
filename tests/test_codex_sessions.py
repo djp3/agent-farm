@@ -150,7 +150,7 @@ def test_exact_thread_metadata_maps_into_existing_instance_contract(monkeypatch)
     assert not hasattr(inst, "preview")
     payload, count = grange.report([inst], [{"pattern": "agent-farm #42", "enabled": True}], "joao")
     assert count == 1
-    assert payload == [{"owner": "joao", "name": "agent-farm #42", "state": "waiting"}]
+    assert payload == [{"github_account": "joao", "agent_name": "agent-farm #42", "state": "waiting"}]
 
 
 def test_unknown_or_missing_metadata_is_visible_locally_but_never_shared():

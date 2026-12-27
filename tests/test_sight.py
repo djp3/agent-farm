@@ -111,7 +111,7 @@ def test_out_of_sight_the_grange_the_title_and_the_limits_carry_on(monkeypatch, 
         assert titles == [main.title_sequence(f"{main.WINDOW_TITLE} {main.CHICKEN}")]
         assert fetched == [False]
         assert [[a["state"] for a in agents] for _, agents in grange_pushes] == [["busy"]]
-    drive(steps, farm, show_limits=True, grange_report=True, grange_owner="octo-cat",
+    drive(steps, farm, show_limits=True, grange_report=True, grange_owner="octo-cat", grange_lead_agent="mira-barn",
           grange_patterns=[{"pattern": "^proj-", "enabled": True}])
 
 
