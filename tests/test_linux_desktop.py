@@ -600,12 +600,12 @@ NAME = "grange-key/default/mira-barn"
 ROOT = Path(linux_desktop.__file__).parent
 
 
-def _secret_tool(monkeypatch, code=0, out=b"", there=True):
+def _secret_tool(monkeypatch, code=0, out=b"", there=True, err=b""):
     calls = []
 
     def run(cmd, **kwargs):
         calls.append((cmd, kwargs))
-        return subprocess.CompletedProcess(cmd, code, out, b"")
+        return subprocess.CompletedProcess(cmd, code, out, err)
     monkeypatch.setattr(linux_desktop.subprocess, "run", run)
     monkeypatch.setattr(linux_desktop, "secret_tool", lambda: linux_desktop.SECRET_TOOL if there else "")
     return calls
@@ -676,6 +676,28 @@ def test_what_is_kept_is_what_is_read_back_through_a_stand_in_secret_tool(tmp_pa
     body = f"print(ascii((linux_desktop.keep_secret(NAME, {secret!a}), linux_desktop.read_secret(NAME))))"
     assert _a_python_of_its_own(tmp_path, body, LC_ALL="C") == ascii(("", ((secret,), "")))
     assert (tmp_path / "secret-tool.kept").read_bytes() == secret.encode("utf-8")
+
+
+def test_a_keyring_that_cannot_be_asked_is_not_one_that_holds_no_secret(monkeypatch, caplog):
+    """secret-tool ends with 1 both times. It says nothing when the keyring holds none, and
+    says why when it could not ask: no session's bus to reach it by, an unlock turned away
+    (seen with libsecret-tools 0.21.7). Any other end is a failure too. The log has the
+    number it ended with, and none of its words, which can hold a path."""
+    caplog.set_level("INFO")
+    _secret_tool(monkeypatch, code=1)
+    assert REAL_READ_SECRET(NAME) == ((), "the keyring holds none")
+    _secret_tool(monkeypatch, code=1, err=b"\n")
+    assert REAL_READ_SECRET(NAME) == ((), "the keyring holds none")
+    assert caplog.text == ""
+    said = b"secret-tool: Cannot spawn a message bus without a machine-id: /home/mira/made-up\n"
+    _secret_tool(monkeypatch, code=1, err=said)
+    assert REAL_READ_SECRET(NAME) == ((), "the keyring would not give it")
+    _secret_tool(monkeypatch, code=2)
+    assert REAL_READ_SECRET(NAME) == ((), "the keyring would not give it")
+    _secret_tool(monkeypatch, code=1, out=b"hay", err=said)                 # and nothing it wrote is a secret then
+    assert REAL_READ_SECRET(NAME) == ((), "the keyring would not give it")
+    assert "exit 1" in caplog.text and "exit 2" in caplog.text
+    assert "mira" not in caplog.text and "machine-id" not in caplog.text and NAME not in caplog.text
 
 
 def test_a_secret_that_cannot_be_written_and_an_item_that_is_not_text_are_said_not_raised(monkeypatch):
