@@ -16,7 +16,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, mldsa
 
@@ -166,6 +166,26 @@ def test_a_seed_alone_has_nothing_to_be_held_to_so_its_public_half_is_what_tells
         except KeyProblem as e:
             assert e.kind in ("not a key", "wrong passphrase")
     assert opened and whole.public not in opened        # some open, each as a key that is not this one
+
+
+def test_a_copy_whose_library_has_no_ml_dsa_says_so_of_a_key_and_never_raises(monkeypatch, tmp_path):
+    """The cryptography library has ML-DSA-44 only where the OpenSSL it was built on does, 3.5
+    and later, and elsewhere refuses with an error of its own, which is no ValueError. Opening
+    a key let that error out. It is a problem of a kind of its own: the file is a good key,
+    and it is this copy of agent-farm that cannot use one."""
+    def none(cls, seed):
+        raise UnsupportedAlgorithm("ML-DSA-44 is not supported by this backend.")
+    monkeypatch.setattr(mldsa.MLDSA44PrivateKey, "from_seed_bytes", classmethod(none))
+    plain = pem_of(private_key_info(der(0x80, bytes(range(32)))))
+    for p in (problem(PEM, PASSPHRASE), problem(plain), problem(plain, "a passphrase it does not need")):
+        assert p.kind == "unsupported" and str(p) == grange_key.NO_ML_DSA
+    path = tmp_path / "barn-private.pem"
+    path.write_bytes(PEM)
+    with pytest.raises(KeyProblem) as e:
+        grange_key.load(path, PASSPHRASE)
+    assert e.value.kind == "unsupported"
+    assert problem(PEM).kind == "locked" and problem(PEM, "not it").kind == "wrong passphrase"     # as before
+    assert problem(pem_of(private_key_info(bytes(32), oid="2b6570"))).kind == "not a key"
 
 
 def test_a_key_written_without_its_seed_is_refused_and_says_why():

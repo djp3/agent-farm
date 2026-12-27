@@ -41,6 +41,7 @@ import json
 import re
 from pathlib import Path
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import mldsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -60,7 +61,10 @@ KEYS_DIR = "agent-grange-keys"  # in the home folder: where make new-key leaves 
 KEY_FILE_MAX = 64 * 1024        # bytes of a key file read; one is under 4 KB
 ROUNDS_MAX = 10_000_000         # PBKDF2 rounds a file may ask for; openssl writes 2048
 
-PROBLEMS = ("missing", "unreadable", "locked", "wrong passphrase", "not a key")   # KeyProblem.kind
+PROBLEMS = ("missing", "unreadable", "locked", "wrong passphrase", "not a key", "unsupported")  # KeyProblem.kind
+# The library has ML-DSA-44 only where the OpenSSL it was built on does. The ones on PyPI all
+# do; one compiled on a machine against its system's own may not.
+NO_ML_DSA = "its cryptography library has no ML-DSA-44, which takes OpenSSL 3.5 or later"
 
 _PBES2 = bytes.fromhex("2a864886f70d01050d")
 _PBKDF2 = bytes.fromhex("2a864886f70d01050c")
@@ -125,8 +129,9 @@ def load(path: Path, passphrase: str = "") -> Key:
 
 def read(pem: bytes, passphrase: str = "") -> Key:
     """The key in a key file's bytes, or KeyProblem: "locked" when it needs a passphrase and
-    none was given, "wrong passphrase", or "not a key" for anything that isn't an ML-DSA-44
-    private key with its seed."""
+    none was given, "wrong passphrase", "not a key" for anything that isn't an ML-DSA-44
+    private key with its seed, or "unsupported" where the file is such a key and this copy of
+    agent-farm cannot use one (NO_ML_DSA)."""
     block = _PEM.search(pem)
     if block is None:
         raise KeyProblem("not a key", "it is not a private key in PEM")
@@ -246,7 +251,10 @@ def _key(der: bytes) -> Key:
         raise ValueError("der")
     if len(seed) != SEED_BYTES:
         raise ValueError("der")
-    private = mldsa.MLDSA44PrivateKey.from_seed_bytes(seed)
+    try:
+        private = mldsa.MLDSA44PrivateKey.from_seed_bytes(seed)
+    except UnsupportedAlgorithm:                        # no ValueError: it would leave read() uncaught
+        raise KeyProblem("unsupported", NO_ML_DSA) from None
     if expanded is not None:
         # The wrapper has no check of its own, so a damaged byte in the seed would open as
         # some other key. The long key names its public key twice over (FIPS 204: it begins
