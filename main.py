@@ -2035,6 +2035,7 @@ class SettingsScreen(Screen):
         elif name != self.settings.grange_lead_agent:
             self.settings.grange_lead_agent = name
             self._changed()
+            self._say_passphrase(None)                  # how one went was said of the id before
             if not self.settings.grange_key_file:       # no file is named: the field follows the id
                 self.query_one("#grange-key-file", Input).value = self._usual_key_file()
         self._show_grange_status()
@@ -2073,6 +2074,7 @@ class SettingsScreen(Screen):
             if named != s.grange_key_file:
                 s.grange_key_file = named
                 self._changed()
+                self._say_passphrase(None)              # how one went was said of the file before
             if not named:
                 box.value = self._usual_key_file()
         self._show_grange_status()
@@ -2093,7 +2095,10 @@ class SettingsScreen(Screen):
         self.app.try_grange_passphrase(typed)
 
     def _say_passphrase(self, note: Text | None, for_s: float = 0) -> None:
-        """Show how the passphrase went in the status line; for_s seconds, or until it is typed again."""
+        """Show how the passphrase went in the status line; for_s seconds, or until it is typed
+        again, or until the key is looked for elsewhere (another lead agent id, another file):
+        the words are about the file it was tried on, and the app drops the answer of a try
+        that is still out then, so nothing else would take "Trying…" down."""
         if self._pass_note_timer is not None:
             self._pass_note_timer.stop()
             self._pass_note_timer = None

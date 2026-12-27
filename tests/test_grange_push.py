@@ -1816,6 +1816,80 @@ def test_a_passphrase_for_a_key_file_that_is_not_there_keeps_nothing_and_says_wh
     _run(app, steps)
 
 
+@pytest.mark.parametrize("field,typed,place", [
+    ("grange-key-file", "~/keys/barn.pem", "~/keys/barn.pem"),
+    ("grange-lead", "hay-loft", "~/agent-grange-keys/default/hay-loft/hay-loft-private.pem")])
+def test_how_a_passphrase_went_is_not_left_on_the_line_once_the_key_is_looked_for_elsewhere(
+        tmp_path, monkeypatch, grange_pushes, field, typed, place):
+    """The words are about the file the passphrase was tried on. Left there when another file
+    is named, or another lead agent id moves the usual place, they say of the old place what
+    the line should say of the new one, as if the change had not been taken."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(grange, "open_key", lambda path, typed="", kept=None:
+                        (None, grange_key.KeyProblem("missing", "there is no such file")))
+    _store(monkeypatch)
+    app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        app.screen.query_one("#grange-passphrase").focus()
+        await pilot.press(*"hay", "enter")
+        await pilot.pause(0.5)
+        assert _status(app).startswith("Nothing was kept: there is no key file at "
+                                       "~/agent-grange-keys/default/mira-barn/mira-barn-private.pem.")
+        box = app.screen.query_one("#" + field)
+        box.focus()
+        box.value = typed
+        await pilot.press("enter")
+        await pilot.pause(0.8)
+        assert "Nothing was kept" not in _status(app) and "mira-barn" not in _status(app)
+        assert _status(app).startswith(f"On, but there is no key file at {place}.")
+        await pilot.press("escape")
+
+    _run(app, steps)
+
+
+def test_a_passphrase_try_still_out_when_another_key_file_is_named_does_not_leave_the_line_saying_trying(
+        tmp_path, monkeypatch, grange_pushes):
+    """The app drops the answer of a try on a file the settings have moved on from, so the
+    panel never hears how it went."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    answer = threading.Event()
+
+    def open_key(path, typed="", kept=None):
+        if typed:
+            answer.wait(5)                               # the try with what was typed stays out
+        return None, grange_key.KeyProblem("missing", "there is no such file")
+
+    monkeypatch.setattr(grange, "open_key", open_key)
+    _store(monkeypatch)
+    app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        app.screen.query_one("#grange-passphrase").focus()
+        await pilot.press(*"hay", "enter")
+        await pilot.pause(0.3)
+        assert _status(app) == "Trying the key file with it…"
+        box = app.screen.query_one("#grange-key-file")
+        box.focus()
+        box.value = "~/keys/barn.pem"
+        await pilot.press("enter")
+        await pilot.pause(0.8)
+        assert _status(app).startswith("On, but there is no key file at ~/keys/barn.pem.")
+        answer.set()                                     # its answer is of the other file: nothing is said of it
+        await pilot.pause(0.5)
+        assert _status(app).startswith("On, but there is no key file at ~/keys/barn.pem.")
+        await pilot.press("escape")
+
+    try:
+        _run(app, steps)
+    finally:
+        answer.set()
+
+
 def test_the_workers_given_the_passphrase_are_not_described_by_what_they_are_given(tmp_path, monkeypatch,
                                                                                   grange_test_key):
     """Textual describes a worker by its arguments unless it is told what to say, and writes
