@@ -140,6 +140,34 @@ def test_a_seed_that_does_not_make_the_key_beside_it_is_damage_not_another_key()
         assert p.kind == "not a key" and "damaged" in str(p)
 
 
+def test_a_seed_alone_has_nothing_to_be_held_to_so_its_public_half_is_what_tells():
+    """Any 32 bytes are a seed. A file that holds the seed alone opens as another key when a
+    byte of the seed is changed, locked or not, and nothing in the file says so: what signs
+    with the key first compares its public half with the one a grange remembers (grange_key.py
+    says so, and grange.put_statement() does it). The two keys never have the same public
+    half, so that tells."""
+    seed = bytes(range(32))
+    whole = grange_key.read(pem_of(private_key_info(der(0x80, seed))))
+    for at in (0, 15, 31):
+        changed = bytearray(seed)
+        changed[at] ^= 1
+        other = grange_key.read(pem_of(private_key_info(der(0x80, bytes(changed)))))
+        assert other.public != whole.public
+    private = mldsa.MLDSA44PrivateKey.from_seed_bytes(seed)
+    locked = private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                   serialization.BestAvailableEncryption(b"hay"))
+    assert grange_key.read(locked, "hay").public == whole.public
+    body = base64.b64decode(b"".join(locked.splitlines()[1:-1]))
+    opened = set()
+    for i in range(len(body) - 64, len(body)):          # the encrypted key: four blocks of 16
+        try:
+            opened.add(grange_key.read(pem_of(body[:i] + bytes([body[i] ^ 0x55]) + body[i + 1:],
+                                              "ENCRYPTED PRIVATE KEY"), "hay").public)
+        except KeyProblem as e:
+            assert e.kind in ("not a key", "wrong passphrase")
+    assert opened and whole.public not in opened        # some open, each as a key that is not this one
+
+
 def test_a_key_written_without_its_seed_is_refused_and_says_why():
     p = problem(pem_of(private_key_info(der(0x04, bytes(grange_key.EXPANDED_BYTES)))))
     assert p.kind == "not a key" and "seed" in str(p)

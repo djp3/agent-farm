@@ -17,6 +17,15 @@ it the seed is taken from whichever of the forms holds one. A file wrapped some 
 refused, never handed to the library to try: make new-key writes no other, and the library
 does whatever work such a file asks of it (_other_wrapper()).
 
+Not every key file says whether it is whole. The form openssl writes holds the seed and the
+key made from it, and a seed that does not make that key is refused as damage. A file that
+holds the seed alone has nothing to hold the seed to, and the passphrase's wrapper checks
+nothing either: with a byte of the seed changed it opens as another key, as good a key as
+any. Nothing in such a file can tell. What tells is the public half: nothing is signed with a
+Key until its `public` is the one a grange remembers for the lead agent
+(grange.put_statement()), which is also what says whose key it is. Nothing here can do
+that, for nothing here knows the lead agent.
+
 Signatures are ML-DSA-44 as FIPS 204 gives it: over the text itself, with an empty context
 string. Two signatures of one text differ, so a test checks one rather than comparing it.
 
@@ -228,8 +237,8 @@ def _key(der: bytes) -> Key:
         seed, expanded = _fields(value, _OCTETS, _OCTETS)
         if len(expanded) != EXPANDED_BYTES:
             raise ValueError("der")
-    elif tag == _SEED_ALONE:
-        seed = value
+    elif tag == _SEED_ALONE:                            # with nothing beside it to hold it to: what
+        seed = value                                    # signs with the key compares its public half
     elif tag == _OCTETS:
         raise KeyProblem("not a key", "it holds the key without the seed it was made from, "
                                       "which agent-farm needs")
