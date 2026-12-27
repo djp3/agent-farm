@@ -232,10 +232,37 @@ def _unwrap(der: bytes, passphrase: bytes) -> bytes:
 
 def _key(der: bytes) -> Key:
     """The key in a PrivateKeyInfo. ValueError when it is not one; KeyProblem when it is one
-    that can't be used: another kind of key, or an ML-DSA-44 key written without its seed."""
+    that can't be used: another kind of key, or an ML-DSA-44 key in a form that is not read
+    here, the one written without its seed among them. What names itself an ML-DSA-44 key is
+    one, so nothing past that name is a ValueError: read() takes a ValueError from a file it
+    has unlocked for the leavings of a wrong passphrase, and no wrong passphrase leaves the
+    name."""
     _version, algorithm, private = _fields(_one(der, _SEQUENCE), _INTEGER, _SEQUENCE, _OCTETS)
     if _fields(algorithm, _OID)[0] != _ML_DSA_44:
         raise KeyProblem("not a key", "it is not an ML-DSA-44 key")
+    try:
+        seed, expanded = _seed(private)
+    except ValueError:
+        raise KeyProblem("not a key", "it holds an ML-DSA-44 key in a form agent-farm does not read") from None
+    try:
+        private = mldsa.MLDSA44PrivateKey.from_seed_bytes(seed)
+    except UnsupportedAlgorithm:                        # no ValueError: it would leave read() uncaught
+        raise KeyProblem("unsupported", NO_ML_DSA) from None
+    if expanded is not None:
+        # The wrapper has no check of its own, so a damaged byte in the seed would open as
+        # some other key. The long key names its public key twice over (FIPS 204: it begins
+        # with rho, which begins the public key too, and after K holds tr, SHAKE256 of the
+        # public key to 64 bytes), and the seed must make that public key.
+        public = private.public_key().public_bytes_raw()
+        if expanded[:32] != public[:32] or expanded[64:128] != hashlib.shake_256(public).digest(64):
+            raise KeyProblem("not a key", "it is damaged: its seed does not make the key beside it")
+    return Key(private)
+
+
+def _seed(private: bytes) -> tuple[bytes, bytes | None]:
+    """The seed in what a PrivateKeyInfo holds for an ML-DSA-44 key, and the long key beside
+    it, or None where the seed is alone. ValueError when it is in neither form; KeyProblem
+    for the long key by itself."""
     (tag, value), = _items(private)
     expanded = None
     if tag == _SEQUENCE:                                # the seed and the key made from it
@@ -251,19 +278,7 @@ def _key(der: bytes) -> Key:
         raise ValueError("der")
     if len(seed) != SEED_BYTES:
         raise ValueError("der")
-    try:
-        private = mldsa.MLDSA44PrivateKey.from_seed_bytes(seed)
-    except UnsupportedAlgorithm:                        # no ValueError: it would leave read() uncaught
-        raise KeyProblem("unsupported", NO_ML_DSA) from None
-    if expanded is not None:
-        # The wrapper has no check of its own, so a damaged byte in the seed would open as
-        # some other key. The long key names its public key twice over (FIPS 204: it begins
-        # with rho, which begins the public key too, and after K holds tr, SHAKE256 of the
-        # public key to 64 bytes), and the seed must make that public key.
-        public = private.public_key().public_bytes_raw()
-        if expanded[:32] != public[:32] or expanded[64:128] != hashlib.shake_256(public).digest(64):
-            raise KeyProblem("not a key", "it is damaged: its seed does not make the key beside it")
-    return Key(private)
+    return seed, expanded
 
 
 def _other_wrapper() -> KeyProblem:

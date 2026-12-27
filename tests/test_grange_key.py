@@ -19,6 +19,7 @@ import pytest
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, mldsa
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 import grange_key
 from grange_key import KeyProblem
@@ -67,6 +68,22 @@ def der(tag: int, value: bytes) -> bytes:
 def private_key_info(inner: bytes, oid: str = "608648016503040311") -> bytes:
     """A PKCS#8 PrivateKeyInfo around `inner`, by default for ML-DSA-44."""
     return der(0x30, der(0x02, b"\0") + der(0x30, der(0x06, bytes.fromhex(oid))) + der(0x04, inner))
+
+
+def locked(plain: bytes, passphrase: str) -> bytes:
+    """A key file that holds `plain` under a passphrase, wrapped as openssl wraps one: PBES2,
+    a key by PBKDF2 with HMAC-SHA256, then AES-256 in CBC mode."""
+    salt, iv, rounds = bytes(range(8)), bytes(range(16)), 2048
+    pad = 16 - len(plain) % 16
+    e = Cipher(algorithms.AES(hashlib.pbkdf2_hmac("sha256", passphrase.encode(), salt, rounds, 32)),
+               modes.CBC(iv)).encryptor()
+    data = e.update(plain + bytes([pad]) * pad) + e.finalize()
+    digest = der(0x30, der(0x06, bytes.fromhex("2a864886f70d0209")) + der(0x05, b""))
+    kdf = der(0x30, der(0x06, bytes.fromhex("2a864886f70d01050c"))
+              + der(0x30, der(0x04, salt) + der(0x02, rounds.to_bytes(2, "big")) + digest))
+    cipher = der(0x30, der(0x06, bytes.fromhex("60864801650304012a")) + der(0x04, iv))
+    how = der(0x30, der(0x06, bytes.fromhex("2a864886f70d01050d")) + der(0x30, kdf + cipher))
+    return pem_of(der(0x30, how + der(0x04, data)), "ENCRYPTED PRIVATE KEY")
 
 
 # ---- the key file ----------------------------------------------------------------
@@ -186,6 +203,40 @@ def test_a_copy_whose_library_has_no_ml_dsa_says_so_of_a_key_and_never_raises(mo
     assert e.value.kind == "unsupported"
     assert problem(PEM).kind == "locked" and problem(PEM, "not it").kind == "wrong passphrase"     # as before
     assert problem(pem_of(private_key_info(bytes(32), oid="2b6570"))).kind == "not a key"
+
+
+UNREAD_FORMS = {        # an ML-DSA-44 key each one, in a form some tool writes and agent-farm does not read
+    "the seed with nothing around it": bytes(range(32)),
+    "the long key with nothing around it": bytes(grange_key.EXPANDED_BYTES),
+    "a seed that is too short": der(0x80, bytes(range(31))),
+    "a seed under another tag": der(0x0c, bytes(range(32))),
+    "a long key that is too short beside the seed": der(0x30, der(0x04, bytes(range(32))) + der(0x04, bytes(2559))),
+    "two things where one belongs": der(0x80, bytes(range(32))) + der(0x80, bytes(range(32))),
+}
+
+
+@pytest.mark.parametrize("which", UNREAD_FORMS)
+def test_a_key_in_a_form_that_is_not_read_is_not_a_wrong_passphrase(which):
+    """A file that opens with its passphrase and names itself an ML-DSA-44 key had the right
+    passphrase, whatever comes after the name. Called wrong, it would be typed again without
+    end. It is said as the same file is said with no passphrase on it."""
+    info = private_key_info(UNREAD_FORMS[which])
+    plain, under = problem(pem_of(info)), problem(locked(info, "hay"), "hay")
+    assert (plain.kind, str(plain)) == (under.kind, str(under))
+    assert under.kind == "not a key" and "a form agent-farm does not read" in str(under)
+    assert problem(locked(info, "hay"), "straw").kind == "wrong passphrase"
+    assert problem(locked(info, "hay")).kind == "locked"
+
+
+def test_the_wrapper_these_tests_make_is_one_agent_farm_opens():
+    seed = bytes(range(32))
+    key = grange_key.read(locked(private_key_info(der(0x80, seed)), "pâté"), "pâté")
+    assert key.public == grange_key.Key(mldsa.MLDSA44PrivateKey.from_seed_bytes(seed)).public
+    whole = private_key_info(der(0x04, bytes(grange_key.EXPANDED_BYTES)))      # the long key alone, as before
+    assert "without the seed" in str(problem(locked(whole, "hay"), "hay"))
+    other = private_key_info(bytes(32), oid="2b6570")                         # another kind of key, as before
+    assert str(problem(locked(other, "hay"), "hay")) == "it is not an ML-DSA-44 key"
+    assert problem(locked(b"not a key at all", "hay"), "hay").kind == "wrong passphrase"   # what a wrong one leaves
 
 
 def test_a_key_written_without_its_seed_is_refused_and_says_why():
