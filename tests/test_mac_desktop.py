@@ -807,6 +807,13 @@ def test_a_name_that_would_not_go_into_a_command_as_one_word_is_refused_unrun(mo
     assert calls == []
 
 
+def test_a_secret_that_cannot_be_written_is_said_not_raised(monkeypatch):
+    """Half of a character that takes two, by itself, has no UTF-8."""
+    calls = _security(monkeypatch)
+    assert REAL_KEEP_SECRET("grange-key/default/mira-barn", "hay\ud800") == "it holds a character that cannot be written"
+    assert calls == []
+
+
 def test_keeping_a_secret_says_when_the_keychain_would_not_take_it(monkeypatch):
     _security(monkeypatch, code=2)
     assert REAL_KEEP_SECRET("grange-key/default/mira-barn", "hay") == "the Keychain would not take it"

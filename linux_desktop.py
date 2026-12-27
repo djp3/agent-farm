@@ -398,7 +398,9 @@ def secret_tool() -> str:
 
 
 def read_secret(name: str) -> tuple[tuple[str, ...], str]:
-    """A secret keep_secret() put in the keyring, as (forms, why not)."""
+    """A secret keep_secret() put in the keyring, as (forms, why not). It comes back as bytes
+    and is read as UTF-8, which is how keep_secret() wrote it, whatever the session's locale
+    writes text in."""
     tool = secret_tool()
     if not tool:
         return (), "secret-tool is not installed"
@@ -406,20 +408,26 @@ def read_secret(name: str) -> tuple[tuple[str, ...], str]:
         return (), "not a name a secret is kept under"
     try:
         r = subprocess.run([tool, "lookup", "service", SECRET_SERVICE, "account", name],
-                           capture_output=True, text=True, timeout=SECRET_TIMEOUT_S, check=False)
+                           capture_output=True, timeout=SECRET_TIMEOUT_S, check=False)
     except subprocess.TimeoutExpired:
         return (), "the keyring did not answer"
     except OSError:
         return (), "secret-tool would not run"
-    said = r.stdout[:-1] if r.stdout.endswith("\n") else r.stdout
+    said = r.stdout[:-1] if r.stdout.endswith(b"\n") else r.stdout
     if r.returncode != 0 or not said:
         return (), "the keyring holds none"
-    return (said,), ""
+    try:
+        return (said.decode("utf-8"),), ""
+    except UnicodeDecodeError:          # not one keep_secret() put there
+        return (), "what the keyring holds is not text"
 
 
 def keep_secret(name: str, secret: str) -> str:
     """Put a secret in the keyring under a name, in place of the one there; "" when done.
-    secret-tool reads it from its standard input, so it is on no command line."""
+    secret-tool reads it from its standard input, so it is on no command line. It goes as the
+    bytes of its UTF-8, never as text for Python to write in the locale's encoding: a locale
+    that cannot write one of its characters would stop it, and one kept under one locale
+    would read back as other characters under another."""
     tool = secret_tool()
     if not tool:
         return "secret-tool is not installed (the libsecret-tools package), so there is nowhere to keep it"
@@ -428,9 +436,13 @@ def keep_secret(name: str, secret: str) -> str:
     if not secret:
         return "there is nothing to keep"
     try:
+        sent = secret.encode("utf-8")
+    except UnicodeEncodeError:          # half of a character that takes two, by itself
+        return "it holds a character that cannot be written"
+    try:
         r = subprocess.run([tool, "store", "--label", f"{SECRET_SERVICE}: {name}",
                             "service", SECRET_SERVICE, "account", name],
-                           input=secret, capture_output=True, text=True, timeout=SECRET_TIMEOUT_S, check=False)
+                           input=sent, capture_output=True, timeout=SECRET_TIMEOUT_S, check=False)
     except subprocess.TimeoutExpired:
         return "the keyring did not answer"
     except OSError:

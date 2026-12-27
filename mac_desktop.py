@@ -225,7 +225,11 @@ def keep_secret(name: str, secret: str) -> str:
         return "that is not a name a secret can be kept under"
     if not secret:
         return "there is nothing to keep"
-    line = f"add-generic-password -U -s {SECRET_SERVICE} -a {name} -X {secret.encode('utf-8').hex()}\n"
+    try:
+        sent = secret.encode("utf-8").hex()
+    except UnicodeEncodeError:          # half of a character that takes two, by itself
+        return "it holds a character that cannot be written"
+    line = f"add-generic-password -U -s {SECRET_SERVICE} -a {name} -X {sent}\n"
     try:
         r = subprocess.run([SECURITY, "-i"], input=line, capture_output=True, text=True,
                            timeout=SECRET_TIMEOUT_S)

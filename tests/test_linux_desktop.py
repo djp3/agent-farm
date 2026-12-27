@@ -596,12 +596,16 @@ def test_a_shell_left_in_the_sessions_folder_is_not_taken_for_the_session(monkey
 REAL_READ_SECRET, REAL_KEEP_SECRET = linux_desktop.read_secret, linux_desktop.keep_secret   # conftest bars the module's
 
 
-def _secret_tool(monkeypatch, code=0, out="", there=True):
+NAME = "grange-key/default/mira-barn"
+ROOT = Path(linux_desktop.__file__).parent
+
+
+def _secret_tool(monkeypatch, code=0, out=b"", there=True):
     calls = []
 
     def run(cmd, **kwargs):
         calls.append((cmd, kwargs))
-        return subprocess.CompletedProcess(cmd, code, out, "")
+        return subprocess.CompletedProcess(cmd, code, out, b"")
     monkeypatch.setattr(linux_desktop.subprocess, "run", run)
     monkeypatch.setattr(linux_desktop, "secret_tool", lambda: linux_desktop.SECRET_TOOL if there else "")
     return calls
@@ -613,18 +617,53 @@ def test_a_secret_goes_to_the_keyring_on_standard_input_never_on_a_command_line(
     [(cmd, kwargs)] = calls
     assert cmd == ["/usr/bin/secret-tool", "store", "--label", "agent-farm: grange-key/default/mira-barn",
                    "service", "agent-farm", "account", "grange-key/default/mira-barn"]
-    assert kwargs["input"] == "pâté words" and "pâté" not in " ".join(cmd)
+    assert kwargs["input"] == "pâté words".encode("utf-8") and "pâté" not in " ".join(cmd)
+    assert "text" not in kwargs and "encoding" not in kwargs    # bytes, as given: no locale has a say
 
 
 def test_a_secret_is_read_back_from_the_keyring(monkeypatch):
-    calls = _secret_tool(monkeypatch, out="pâté words\n")
+    calls = _secret_tool(monkeypatch, out="pâté words\n".encode("utf-8"))
     assert REAL_READ_SECRET("grange-key/default/mira-barn") == (("pâté words",), "")
     assert calls[0][0] == ["/usr/bin/secret-tool", "lookup", "service", "agent-farm",
                            "account", "grange-key/default/mira-barn"]
+    assert "text" not in calls[0][1] and "encoding" not in calls[0][1]
     _secret_tool(monkeypatch, code=1)
     assert REAL_READ_SECRET("grange-key/default/mira-barn") == ((), "the keyring holds none")
-    _secret_tool(monkeypatch, code=0, out="")
+    _secret_tool(monkeypatch, code=0, out=b"")
     assert REAL_READ_SECRET("grange-key/default/mira-barn") == ((), "the keyring holds none")
+
+
+def _a_python_of_its_own(tmp_path, body: str, **env) -> str:
+    """What `body` prints, run in a Python of its own whose secret-tool is a stand-in that keeps
+    what it is given in a file beside itself, and reaches no keyring. The locale it runs under
+    is the test's to say."""
+    tool = tmp_path / "secret-tool"
+    tool.write_text('#!/bin/sh\ncase "$1" in\n  store) cat > "$0.kept" ;;\n'
+                    '  lookup) [ -f "$0.kept" ] && cat "$0.kept" ;;\nesac\n')
+    tool.chmod(0o755)
+    code = f"import linux_desktop\nlinux_desktop.SECRET_TOOL = {str(tool)!r}\nNAME = {NAME!r}\n" + body
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, encoding="utf-8", cwd=ROOT, timeout=60,
+                          env={"PATH": "/usr/bin:/bin", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", **env})
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+def test_a_secret_is_kept_and_read_as_utf8_whatever_the_locale_writes_text_in(tmp_path):
+    """The C locale writes ASCII alone, and has no "â" and no "牧". Python wrote the secret
+    in the locale's encoding, so keeping this one raised there. The locale is not asked now:
+    the secret is its UTF-8 on the way in and on the way out."""
+    secret = "pâté 牧场"
+    body = f"print(ascii((linux_desktop.keep_secret(NAME, {secret!a}), linux_desktop.read_secret(NAME))))"
+    assert _a_python_of_its_own(tmp_path, body, LC_ALL="C") == ascii(("", ((secret,), "")))
+    assert (tmp_path / "secret-tool.kept").read_bytes() == secret.encode("utf-8")
+
+
+def test_a_secret_that_cannot_be_written_and_an_item_that_is_not_text_are_said_not_raised(monkeypatch):
+    calls = _secret_tool(monkeypatch)
+    assert REAL_KEEP_SECRET(NAME, "hay\ud800") == "it holds a character that cannot be written"
+    assert calls == []
+    _secret_tool(monkeypatch, out=b"caf\xc3")              # cut in the middle of a character
+    assert REAL_READ_SECRET(NAME) == ((), "what the keyring holds is not text")
 
 
 def test_without_secret_tool_there_is_nowhere_to_keep_a_secret_and_the_desktop_says_so(monkeypatch):
