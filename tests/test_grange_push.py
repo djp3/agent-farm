@@ -189,10 +189,12 @@ class Grange:
     agent-grange 1.2.0 does, and keeping what it was asked. It carries one group and
     remembers one key entry, for mira-barn; `taken` is the digest's pair for that lead agent.
     `code` and `body` answer each PUT, or `puts` does, one answer a PUT, the last repeating.
-    `view` and `mesh`, when given, are (code, body) for the two GETs whatever is asked."""
+    `view` and `mesh`, when given, are (code, body) for the two GETs whatever is asked.
+    `hold`, when given, is called with each PUT's statement before it is answered, and may
+    wait: the PUTs are answered in the order it lets them go."""
 
     def __init__(self, code=204, body=b"", headers=(), *, group="default", proto=3, key_serial=1,
-                 public=None, taken=None, entries=None, puts=None, view=None, mesh=None):
+                 public=None, taken=None, entries=None, puts=None, view=None, mesh=None, hold=None):
         self.got, self.asked = [], []
         public = KEY.public if public is None else public
         if entries is None:
@@ -236,7 +238,10 @@ class Grange:
 
             def do_PUT(self):
                 n = int(self.headers.get("Content-Length", 0))
-                outer.got.append((self.command, self.path, dict(self.headers), self.rfile.read(n)))
+                body = self.rfile.read(n)
+                outer.got.append((self.command, self.path, dict(self.headers), body))
+                if hold is not None:
+                    hold(json.loads(body))
                 self.answer(*(puts.pop(0) if len(puts) > 1 else puts[0]), headers)
 
             def log_message(self, *args):
@@ -615,6 +620,64 @@ def test_on_the_way_out_asking_the_grange_again_gets_only_the_time_it_is_given_t
         reply = REAL_PUT(s.getsockname()[1], who, [], grange.FAREWELL_S, 0.2)
         took = time.monotonic() - began
     assert reply.kind == "no answer" and "0.2" in reply.problem and took < 1.0
+
+
+def test_after_the_statement_on_the_way_out_nothing_is_signed_as_that_lead_agent(server):
+    g = server()
+    who = lead()
+    assert REAL_PUT(g.port, who, AGENTS).kind == "accepted"
+    assert REAL_PUT(g.port, who, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S, last=True).kind == "accepted"
+    reply = REAL_PUT(g.port, who, AGENTS)
+    assert reply == grange.Reply(None, grange.LEFT) and reply.kind == "no answer"
+    assert len(g.got) == 2 and g.said()["signed"]["agents"] == []       # the empty one stands
+    # The last statement may be signed again, for a grange that has taken a later one.
+    late = server(puts=[(409, refusal("not_newer", key_serial_taken=1, statement_serial_taken=who.last_serial + 5)),
+                        (204, b"")])
+    assert REAL_PUT(late.port, who, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S, last=True).kind == "accepted"
+    assert late.said()["signed"]["statement_serial"] == who.last_serial > late.said(0)["signed"]["statement_serial"]
+
+
+def test_a_push_the_statement_on_the_way_out_overtakes_is_not_signed_again_past_it(server):
+    """agent-farm quits while a push is out, and the grange takes the empty statement first.
+    It refuses the push as not newer and says which serial it took; at any other time the
+    push is signed again past that one, at once. Here that would put the sessions back on
+    the boards for five minutes after agent-farm quit."""
+    arrived, gone = threading.Event(), threading.Event()
+
+    def hold(said):
+        if said["signed"]["agents"]:                     # the push: kept until the last statement is taken
+            arrived.set()
+            gone.wait(5)
+
+    ahead = int(time.time() * 1000) + 10**6
+    g = server(puts=[(204, b""), (409, refusal("not_newer", key_serial_taken=1, statement_serial_taken=ahead))],
+               hold=hold)
+    who, replies = lead(), []
+    who.key_serial = 1
+    out = threading.Thread(target=lambda: replies.append(REAL_PUT(g.port, who, AGENTS)))
+    out.start()
+    assert arrived.wait(5)
+    assert REAL_PUT(g.port, who, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S, last=True).kind == "accepted"
+    gone.set()
+    out.join(5)
+    assert [json.loads(put[3])["signed"]["agents"] for put in g.got] == [AGENTS, []]    # and no third
+    assert g.said(1)["signed"]["statement_serial"] > g.said(0)["signed"]["statement_serial"]
+    assert replies == [grange.Reply(None, grange.LEFT)]
+
+
+def test_two_threads_signing_as_one_lead_agent_never_sign_the_same_serial(server, monkeypatch):
+    """The push's worker and the thread that draws, at the same millisecond."""
+    monkeypatch.setattr(grange.time, "time", lambda: T)
+    g = server()
+    who = lead()
+    who.key_serial = 1
+    threads = [threading.Thread(target=lambda: [REAL_PUT(g.port, who, AGENTS) for _ in range(8)]) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    serials = sorted(json.loads(put[3])["signed"]["statement_serial"] for put in g.got)
+    assert serials == list(range(int(T * 1000), int(T * 1000) + 32))
 
 
 def _free_port():
@@ -1314,6 +1377,30 @@ def test_quitting_takes_the_sessions_off_the_boards_and_waits_on_the_grange_only
     assert grange_pushes == [(grange.DEFAULT_PORT, EXPECTED), (grange.DEFAULT_PORT, [])]
     assert grange_pushes.stands[-1] == grange.FAREWELL_S and grange_pushes.limits[-1] == grange.QUIT_LIMIT_S
     assert grange.QUIT_LIMIT_S <= 1.0 and grange_pushes.leads[1] is grange_pushes.leads[0]
+    assert grange_pushes.lasts == [False, True]          # nothing is signed as that lead agent after it
+
+
+def test_after_the_statement_on_the_way_out_the_app_pushes_nothing_and_marks_no_answer(tmp_path, monkeypatch,
+                                                                                    grange_pushes):
+    """On the way out the app still runs for a moment: a snapshot comes, and the push that was
+    out is answered. Neither is reporting any more."""
+    app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+
+    async def steps(app, pilot):
+        assert grange_pushes == [(grange.DEFAULT_PORT, EXPECTED)]
+        app._grange_goodbye()
+        assert grange_pushes[-1] == (grange.DEFAULT_PORT, []) and grange_pushes.lasts == [False, True]
+        spans = [list(span) for span in app.grange_history.spans]
+        app.collector.snapshot = lambda: _instances() + [Instance(pid=104, session_id="s4", name="proj-3 new",
+                                                                  status="busy")]
+        await pilot.pause(2.2)                           # two snapshots with another list
+        app._grange_done(grange.Reply(None, grange.LEFT), grange.DEFAULT_PORT, True)
+        app._grange_done(grange.Reply(409, "words"), grange.DEFAULT_PORT, True)
+        assert len(grange_pushes) == 2 and app.grange.reply.kind == "accepted"
+        assert [list(span) for span in app.grange_history.spans] == spans
+
+    _run(app, steps)
+    assert len(grange_pushes) == 2                       # and quitting sends no second one
 
 
 def test_quitting_sends_nothing_when_nothing_of_ours_stands(tmp_path, monkeypatch, grange_pushes):
@@ -1328,7 +1415,7 @@ def test_quitting_sends_nothing_when_nothing_of_ours_stands(tmp_path, monkeypatc
         assert grange_pushes == []
     tried = []
 
-    def down(port, who, agents, stands_s=grange.LIFETIME_S, limit=None):
+    def down(port, who, agents, stands_s=grange.LIFETIME_S, limit=None, last=False):
         tried.append(agents)
         return grange.Reply(None, "not running")
 

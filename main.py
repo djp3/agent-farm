@@ -2428,7 +2428,8 @@ class AgentFarm(App):
             return
         self._grange_gone = True
         try:
-            grange.put_statement(self.settings.grange_port, lead, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S)
+            grange.put_statement(self.settings.grange_port, lead, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S,
+                                 last=True)     # a push that is out just now is not signed again past it
         except Exception:
             log.exception("the last statement to agent-grange failed")
 
@@ -3184,6 +3185,8 @@ class AgentFarm(App):
 
     def _grange_tick(self) -> None:
         """Push to agent-grange when one is due (grange.Reporter says when); with every snapshot."""
+        if self._grange_gone:               # quitting: the statement on the way out is the last
+            return
         s, owner, now = self.settings, self.grange_owner(), time.time()
         on = bool(s.grange_report and owner and s.grange_lead_agent)
         if on and not self._grange_on and self.grange_lead is None:
@@ -3224,6 +3227,8 @@ class AgentFarm(App):
         self._on_ui(self._grange_done, reply, port, on)
 
     def _grange_done(self, reply: grange.Reply, port: int, on: bool) -> None:
+        if self._grange_gone:               # the answer to a push the statement on the way out overtook:
+            return                          # nothing is reporting now, so it is no mark in the band
         now = time.time()
         self.grange.done(reply, now, port)
         # The empty list that turning off sends is not reporting, nor is an answer that comes
