@@ -3111,7 +3111,9 @@ class AgentFarm(App):
         is on, and keep it when it opens the file. The settings panel hears how it went."""
         self._try_grange_passphrase(self._grange_wanted(), typed)
 
-    @work(thread=True, group="grange-key")
+    # Textual describes a worker by its arguments unless it is told what to say, and writes
+    # that to its developer log. These two are given the passphrase, the lead agent and the file.
+    @work(thread=True, group="grange-key", description="trying a passphrase on the agent-grange key file")
     def _try_grange_passphrase(self, wanted: tuple[str, str, str], typed: str) -> None:
         group, lead_agent, named = wanted
         here, kept = desktop.current(), ""
@@ -3148,7 +3150,7 @@ class AgentFarm(App):
         if isinstance(self.screen, SettingsScreen):
             self.screen.passphrase_tried(key is not None, words)
 
-    @work(thread=True, group="grange-key")
+    @work(thread=True, group="grange-key", description="opening the agent-grange key file")
     def open_grange_key(self, wanted: tuple[str, str, str], typed: str) -> None:
         group, lead_agent, named = wanted
         try:

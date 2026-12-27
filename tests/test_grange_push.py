@@ -1663,6 +1663,37 @@ def test_a_passphrase_for_a_key_file_that_is_not_there_keeps_nothing_and_says_wh
     _run(app, steps)
 
 
+def test_the_workers_given_the_passphrase_are_not_described_by_what_they_are_given(tmp_path, monkeypatch,
+                                                                                  grange_test_key):
+    """Textual describes a worker by its arguments unless it is told what to say, and writes
+    the description to its developer log (TEXTUAL_LOG, textual console)."""
+    answer = threading.Event()
+
+    def open_key(path, typed="", kept=None):
+        answer.wait(5)                                   # both stay at work while they are looked at
+        return (grange_test_key, None) if typed == "strawbale" else (None, grange_key.KeyProblem("locked", "x"))
+
+    monkeypatch.setattr(grange, "open_key", open_key)
+    _store(monkeypatch, name="")
+    app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat",
+                  grange_key_file="/keys/barn-private.pem")
+
+    async def steps(app, pilot):
+        app.try_grange_passphrase("strawbale")
+        await pilot.pause(0.2)
+        at_work = [w for w in app.workers if w.group == "grange-key"]
+        said = [(w.name, w.description, repr(w)) for w in at_work]
+        answer.set()
+        await pilot.pause(0.5)
+        assert sorted(name for name, _, _ in said) == ["_try_grange_passphrase", "open_grange_key"]
+        for _, description, shown in said:
+            for secret in ("strawbale", "mira-barn", "barn-private"):
+                assert secret not in description and secret not in shown
+        assert app.grange_lead is not None                # and the passphrase did open the key
+
+    _run(app, steps)
+
+
 def test_neither_the_passphrase_nor_the_lead_agent_id_is_ever_logged(tmp_path, monkeypatch, grange_test_key):
     _only_hay_opens(monkeypatch, grange_test_key)
     _store(monkeypatch)
