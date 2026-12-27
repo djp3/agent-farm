@@ -1,6 +1,6 @@
 """Every call to a grange is signed, the ones that only read as well: what a grange of 1.4.0
-asks, as the draft of its requirements has it (section 5.7, R5.44 to R5.46). The grange here
-is one of our own on a free port, which checks each call as that draft says a grange does,
+asks, as its requirements have it (section 5.7, R5.44 to R5.46). The grange here is one of
+our own on a free port, which checks each call as those requirements say a grange does,
 from the text it builds itself out of the request as it arrived. Made-up names only, and
 the key made for the tests; nothing here reaches a real grange."""
 import base64
