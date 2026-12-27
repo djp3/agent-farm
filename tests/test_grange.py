@@ -200,7 +200,7 @@ def _run(tmp_path, monkeypatch, steps, saved=None):
     async def go():
         app = main.AgentFarm()
         app.collector.snapshot = lambda: []
-        async with app.run_test(size=(110, 60)) as pilot:
+        async with app.run_test(size=(110, 70)) as pilot:    # tall enough for the panel and three patterns
             await pilot.pause(0.2)
             await pilot.press("s")
             await pilot.pause(0.2)

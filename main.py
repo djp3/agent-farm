@@ -1906,6 +1906,7 @@ class SettingsScreen(Screen):
     #grange-add-row { height: 3; margin-top: 1; }
     #grange-add-row Input { width: 1fr; }
     #settings #grange-owner, #settings #grange-lead, #settings #grange-passphrase { width: 26; }
+    #settings #grange-key-file { width: 52; }
     #settings #grange-status { margin-bottom: 1; }
     """
 
@@ -1917,6 +1918,7 @@ class SettingsScreen(Screen):
         self.on_change = on_change
         self._owner_note: Text | None = None
         self._lead_note: Text | None = None          # why the lead agent id typed was not saved
+        self._key_note: Text | None = None           # why the key file's place typed was not saved
         self._pass_note: Text | None = None          # how the passphrase typed went
         self._pass_note_timer = None
 
@@ -1964,6 +1966,10 @@ class SettingsScreen(Screen):
                 yield Input(value=self.settings.grange_lead_agent, max_length=56, id="grange-lead",
                             placeholder="from your group's super user")
             with Horizontal(classes="row"):
+                yield Label("Its key file  (Enter saves it)")
+                yield Input(value=self._key_file_shown(), max_length=1024, id="grange-key-file",
+                            placeholder="found by the lead agent id")
+            with Horizontal(classes="row"):
                 yield Label("The key file's passphrase  " +
                             (f"(Enter keeps it in {here.secret_store})" if here.secret_store else
                              "(Enter; held until agent-farm quits, as nothing here keeps it)"))
@@ -1996,7 +2002,7 @@ class SettingsScreen(Screen):
         except NoMatches:                      # closing: esc left the login field mid-edit
             return
         words = getattr(self.app, "grange_words", None)
-        line.update(self._owner_note or self._lead_note or self._pass_note
+        line.update(self._owner_note or self._lead_note or self._key_note or self._pass_note
                     or Text(words() if words else "", style="dim"))
 
     def _commit_owner(self) -> None:
@@ -2029,6 +2035,48 @@ class SettingsScreen(Screen):
         elif name != self.settings.grange_lead_agent:
             self.settings.grange_lead_agent = name
             self._changed()
+            self._say_passphrase(None)                  # how one went was said of the id before
+            if not self.settings.grange_key_file:       # no file is named: the field follows the id
+                self.query_one("#grange-key-file", Input).value = self._usual_key_file()
+        self._show_grange_status()
+
+    def _usual_key_file(self) -> str:
+        """Where the key file is looked for when the settings name none, as the field shows it:
+        where make new-key leaves one for this lead agent. "" until there is a lead agent id."""
+        s = self.settings
+        if not s.grange_lead_agent:
+            return ""
+        return grange.shown_path(grange_key.key_file(s.grange_group, s.grange_lead_agent))
+
+    def _key_file_shown(self) -> str:
+        return self.settings.grange_key_file or self._usual_key_file()
+
+    def _commit_key_file(self) -> None:
+        """The key file's place typed becomes where the key is opened from, on Enter or on
+        leaving the field, as the id above it does. The field starts out with the usual place
+        for the lead agent id; that place, or nothing at all, is saved as no name, so that it
+        goes on following the id. A path that begins at neither / nor ~ is not saved: it would
+        be looked for from wherever agent-farm happened to be started."""
+        try:
+            box = self.query_one("#grange-key-file", Input)
+        except NoMatches:                      # closing
+            return
+        s, typed = self.settings, box.value.strip()
+        self._key_note = None
+        if typed and not typed.startswith(("/", "~")):
+            self._key_note = Text(f"{typed!r} is not a whole path (one begins with / or ~), "
+                                  "so it was not saved.", style=RED)
+        else:
+            usual = grange_key.key_file(s.grange_group, s.grange_lead_agent) if s.grange_lead_agent else None
+            named = typed
+            if usual is not None and grange_key.key_file(s.grange_group, s.grange_lead_agent, typed) == usual:
+                named = ""
+            if named != s.grange_key_file:
+                s.grange_key_file = named
+                self._changed()
+                self._say_passphrase(None)              # how one went was said of the file before
+            if not named:
+                box.value = self._usual_key_file()
         self._show_grange_status()
 
     def _commit_passphrase(self) -> None:
@@ -2047,7 +2095,10 @@ class SettingsScreen(Screen):
         self.app.try_grange_passphrase(typed)
 
     def _say_passphrase(self, note: Text | None, for_s: float = 0) -> None:
-        """Show how the passphrase went in the status line; for_s seconds, or until it is typed again."""
+        """Show how the passphrase went in the status line; for_s seconds, or until it is typed
+        again, or until the key is looked for elsewhere (another lead agent id, another file):
+        the words are about the file it was tried on, and the app drops the answer of a try
+        that is still out then, so nothing else would take "Trying…" down."""
         if self._pass_note_timer is not None:
             self._pass_note_timer.stop()
             self._pass_note_timer = None
@@ -2079,6 +2130,8 @@ class SettingsScreen(Screen):
             self._commit_owner()
         elif event.input.id == "grange-lead":
             self._commit_lead()
+        elif event.input.id == "grange-key-file":
+            self._commit_key_file()
 
     def _pattern_rows(self) -> list[Widget]:
         """One row per pattern, its on/off button first, with strings it matches beneath."""
@@ -2104,6 +2157,9 @@ class SettingsScreen(Screen):
         if event.input.id == "grange-lead" and self._lead_note is not None:
             self._lead_note = None
             self._show_grange_status()
+        if event.input.id == "grange-key-file" and self._key_note is not None:
+            self._key_note = None
+            self._show_grange_status()
         if event.input.id == "grange-passphrase" and self._pass_note is not None and event.value:
             self._say_passphrase(None)             # typing another
         if event.input.id == "grange-new":
@@ -2117,6 +2173,8 @@ class SettingsScreen(Screen):
             self._commit_owner()
         elif event.input.id == "grange-lead":
             self._commit_lead()
+        elif event.input.id == "grange-key-file":
+            self._commit_key_file()
         elif event.input.id == "grange-passphrase":
             self._commit_passphrase()
 

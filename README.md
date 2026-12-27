@@ -322,10 +322,12 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
     super user picks it when making the key, with `make new-key` in agent-grange, and sends
     you the key file and its passphrase. Each computer that runs agent-farm needs an id and a
     key of its own: two under one id would keep replacing each other's lists.
-  - **The key file** is looked for at `~/agent-grange-keys/<group>/<id>/<id>-private.pem`,
-    which is where `make new-key` leaves it; put it there, or name another place as
-    `grange_key_file` in the settings file. The group is `default` unless `grange_group`
-    there says otherwise. agent-farm only reads the file.
+  - **The key file**: its field starts out with
+    `~/agent-grange-keys/<group>/<id>/<id>-private.pem`, which is where `make new-key` leaves
+    the file for that id. Put the file there, or type where it is before you give the
+    passphrase: a whole path, beginning with `/` or `~` (Enter saves it). Emptied, the field
+    goes back to the usual place. The group is `default` unless `grange_group` in the
+    settings file says otherwise. agent-farm only reads the file.
   - **The key file's passphrase**: type it once and press Enter. agent-farm tries the key
     file with it, and when it opens, keeps it in your Keychain on the Mac, or in your
     desktop's keyring on Linux (through `secret-tool`, from the `libsecret-tools` package),

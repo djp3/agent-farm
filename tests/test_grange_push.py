@@ -783,6 +783,77 @@ def test_a_statement_the_grange_did_not_take_is_tried_again_sooner_but_not_every
     assert grange.RETRY_S < grange.RESIGN_S
 
 
+@pytest.mark.parametrize("reply", [grange.Reply(None, "not running"), grange.Reply(409, "not newer"),
+                                   grange.Reply(200, found="no key"), grange.Reply(200, found="other key"),
+                                   grange.Reply(404, found="too old"), grange.Reply(503)])
+def test_a_list_that_keeps_changing_goes_no_sooner_to_a_grange_that_did_not_take_the_last(reply):
+    """Sessions change state all the time. A grange that takes nothing is tried every RETRY_S,
+    as the status says, not on every change."""
+    r = grange.Reporter()
+    lists = [[dict(A[0], state=state)] for state in ("busy", "waiting")]
+    assert r.next_push(lists[0], T) == lists[0]
+    r.done(reply, T, 7788)
+    assert all(r.next_push(lists[t % 2], T + t) is None for t in range(1, int(grange.RETRY_S)))
+    assert r.next_push(lists[1], T + grange.RETRY_S) == lists[1]
+    r.done(grange.Reply(204), T + grange.RETRY_S, 7788)
+    assert r.next_push(lists[0], T + grange.RETRY_S + 1) == lists[0]    # taken: a change goes at once again
+
+
+def test_a_grange_with_no_key_for_the_lead_agent_is_asked_on_schedule_however_the_list_changes(server):
+    g = server(entries=[])
+    r, who = grange.Reporter(), lead()
+    for t in range(60):                                  # a minute of snapshots, a change in each
+        push = r.next_push([dict(AGENTS[0], state="busy" if t % 2 else "waiting")], T + t)
+        if push is not None:
+            reply = REAL_PUT(g.port, who, push)
+            assert reply.kind == "no key"
+            r.done(reply, T + t, g.port)
+    assert len(g.asked) == 3 and g.got == []             # at 0, 20 and 40 s; it was once 60 times
+
+
+@pytest.mark.parametrize("miss", [grange.Reply(None, "no answer in 5 s"), grange.Reply(None, "not running"),
+                                  grange.Reply(409, "not newer"), grange.Reply(503)])
+def test_a_grange_that_took_a_statement_and_not_the_next_gets_a_changed_list_once_more_at_once(miss):
+    """The statement it took still stands there, with the list as it was. One answer that did
+    not come (a slow moment, a restart) must not keep a change from the boards for RETRY_S.
+    A second miss running puts it on the schedule."""
+    r = grange.Reporter()
+    lists = [[dict(A[0], state=state)] for state in ("busy", "waiting")]
+    assert r.next_push(lists[0], T) == lists[0]
+    r.done(grange.Reply(204), T, 7788)
+    again = T + grange.RESIGN_S
+    assert r.next_push(lists[0], again) == lists[0]      # signed again, and this one is not taken
+    r.done(miss, again + 5, 7788)
+    assert r.next_push(lists[0], again + 6) is None      # the same list waits for the schedule
+    assert r.next_push(lists[1], again + 7) == lists[1]  # a changed one goes at once, the once
+    r.done(miss, again + 8, 7788)
+    assert all(r.next_push(lists[t % 2], again + 7 + t) is None for t in range(1, int(grange.RETRY_S)))
+    assert r.next_push(lists[0], again + 7 + grange.RETRY_S) == lists[0]
+
+
+def test_one_statement_not_taken_costs_the_boards_a_second_and_a_grange_gone_for_good_one_more_try(server):
+    def minute(g):                                       # a minute of snapshots, a change in each
+        r, who = grange.Reporter(), lead()
+        for t in range(60):
+            push = r.next_push([dict(AGENTS[0], state="busy" if t % 2 else "waiting")], T + t)
+            if push is not None:
+                r.done(REAL_PUT(g.port, who, push), T + t, g.port)
+        return len(g.got)
+
+    assert minute(server(puts=[(204, b""), (503, b""), (204, b"")])) == 60   # the second not taken: none is late
+    assert minute(server(puts=[(204, b""), (503, b"")])) == 5                # at 0, 1 and 2 s, then at 22 and 42 s
+
+
+def test_turning_reporting_on_again_tries_at_once_whatever_the_last_answer_was():
+    r = grange.Reporter()
+    assert r.next_push(A, T) == A
+    r.done(grange.Reply(200, found="no key"), T, 7788)
+    assert r.next_push(None, T + 1) == []                # off: the empty list, as ever
+    r.done(grange.Reply(200, found="no key"), T + 1, 7788)
+    assert r.next_push(None, T + 2) is None
+    assert r.next_push(A, T + 3) == A                    # on again: not held off by answers from before
+
+
 def test_after_the_computer_slept_or_its_clock_moved_the_statement_is_signed_at_once():
     """The time is the clock's, which goes on through sleep: a statement that expired while
     the lid was shut is signed again on the first snapshot after. And a clock set back makes
@@ -1511,8 +1582,90 @@ def test_the_lead_agent_id_is_typed_in_the_panel_and_one_that_is_no_id_is_not_sa
     _run(app, steps)
 
 
+def test_the_key_file_is_named_in_the_panel_which_starts_out_showing_the_usual_place(tmp_path, monkeypatch,
+                                                                                    grange_pushes):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    opened = []
+
+    def open_key(path, typed="", kept=None):
+        opened.append(path)
+        return None, grange_key.KeyProblem("missing", "there is no such file")
+
+    monkeypatch.setattr(grange, "open_key", open_key)
+    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+    usual = "~/agent-grange-keys/default/mira-barn/mira-barn-private.pem"
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.2)
+        box = app.screen.query_one("#grange-key-file")
+        assert box.value == usual and app.settings.grange_key_file == ""
+        box.focus()
+        await pilot.press("enter")                       # the usual place, entered as it stands, names no file
+        await pilot.pause(0.2)
+        assert app.settings.grange_key_file == "" and "grange_key_file" not in json.loads(p.read_text())
+        box.value = "keys/barn.pem"
+        await pilot.press("enter")
+        await pilot.pause(0.2)
+        assert "'keys/barn.pem' is not a whole path (one begins with / or ~), so it was not saved" in _status(app)
+        assert app.settings.grange_key_file == ""
+        await pilot.press("home", "~", "/")              # being put right: the note goes
+        await pilot.pause(0.2)
+        assert "not a whole path" not in _status(app) and box.value == "~/keys/barn.pem"
+        await pilot.press("enter")
+        await pilot.pause(0.8)
+        assert json.loads(p.read_text())["grange_key_file"] == "~/keys/barn.pem"
+        assert opened[-1] == tmp_path / "keys" / "barn.pem"
+        assert "there is no key file at ~/keys/barn.pem" in _status(app)
+        box.value = ""
+        await pilot.press("tab")                         # emptied and left: the usual place again
+        await pilot.pause(0.8)
+        assert json.loads(p.read_text())["grange_key_file"] == "" and box.value == usual
+        assert opened[-1] == tmp_path / "agent-grange-keys" / "default" / "mira-barn" / "mira-barn-private.pem"
+        box.value = str(tmp_path / "agent-grange-keys" / "default" / "mira-barn" / "mira-barn-private.pem")
+        box.focus()
+        await pilot.press("enter")                       # the usual place written out in full is still no name
+        await pilot.pause(0.2)
+        assert app.settings.grange_key_file == "" and box.value == usual
+        await pilot.press("escape")
+
+    _run(app, steps)
+
+
+def test_the_key_file_field_follows_the_lead_agent_id_until_a_file_is_named(tmp_path, monkeypatch, grange_pushes):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat", grange_lead_agent="")
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.2)
+        lead, box = app.screen.query_one("#grange-lead"), app.screen.query_one("#grange-key-file")
+        assert box.value == "" and box.placeholder == "found by the lead agent id"
+        lead.focus()
+        await pilot.press(*"hay-loft", "enter")
+        await pilot.pause(0.3)
+        assert box.value == "~/agent-grange-keys/default/hay-loft/hay-loft-private.pem"
+        await pilot.press("tab")                         # the next field is the key file's, before the passphrase's
+        assert box.has_focus
+        box.value = "/keys/barn.pem"
+        await pilot.press("tab")
+        await pilot.pause(0.3)
+        assert app.screen.query_one("#grange-passphrase").has_focus
+        assert app.settings.grange_key_file == "/keys/barn.pem"
+        lead.focus()
+        lead.value = ""
+        await pilot.press(*"mira-barn", "enter")
+        await pilot.pause(0.3)
+        assert app.settings.grange_lead_agent == "mira-barn"
+        assert box.value == "/keys/barn.pem" and app.settings.grange_key_file == "/keys/barn.pem"
+        await pilot.press("escape")
+
+    _run(app, steps)
+
+
 @pytest.mark.parametrize("field,saved,typed", [("grange-lead", "grange_lead_agent", "hay-loft"),
-                                               ("grange-owner", "grange_owner", "hubot")])
+                                               ("grange-owner", "grange_owner", "hubot"),
+                                               ("grange-key-file", "grange_key_file", "/keys/barn.pem")])
 def test_the_window_going_behind_another_saves_nothing_half_typed(tmp_path, monkeypatch, grange_pushes,
                                                                   field, saved, typed):
     """Leaving a field saves it, and a window that loses the focus takes it from the field too.
@@ -1524,14 +1677,14 @@ def test_the_window_going_behind_another_saves_nothing_half_typed(tmp_path, monk
         await pilot.press("s")
         await pilot.pause(0.2)
         box = app.screen.query_one("#" + field)
-        was = box.value
+        was = getattr(app.settings, saved)
         box.focus()
         box.value = ""
         await pilot.press(*typed[:3])                    # so far
         app.post_message(events.AppBlur())               # another window comes to the front
         await pilot.pause(1.5)
         assert not box.has_focus and not app.app_focus
-        assert json.loads(p.read_text())[saved] == was and getattr(app.settings, saved) == was
+        assert json.loads(p.read_text()).get(saved, "") == was and getattr(app.settings, saved) == was
         assert len(grange_pushes) == 1 and "not saved" not in _status(app)
         app.post_message(events.AppFocus())              # and this one again: the field has the focus back
         await pilot.pause(0.3)
@@ -1661,6 +1814,80 @@ def test_a_passphrase_for_a_key_file_that_is_not_there_keeps_nothing_and_says_wh
         await pilot.press("escape")
 
     _run(app, steps)
+
+
+@pytest.mark.parametrize("field,typed,place", [
+    ("grange-key-file", "~/keys/barn.pem", "~/keys/barn.pem"),
+    ("grange-lead", "hay-loft", "~/agent-grange-keys/default/hay-loft/hay-loft-private.pem")])
+def test_how_a_passphrase_went_is_not_left_on_the_line_once_the_key_is_looked_for_elsewhere(
+        tmp_path, monkeypatch, grange_pushes, field, typed, place):
+    """The words are about the file the passphrase was tried on. Left there when another file
+    is named, or another lead agent id moves the usual place, they say of the old place what
+    the line should say of the new one, as if the change had not been taken."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(grange, "open_key", lambda path, typed="", kept=None:
+                        (None, grange_key.KeyProblem("missing", "there is no such file")))
+    _store(monkeypatch)
+    app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        app.screen.query_one("#grange-passphrase").focus()
+        await pilot.press(*"hay", "enter")
+        await pilot.pause(0.5)
+        assert _status(app).startswith("Nothing was kept: there is no key file at "
+                                       "~/agent-grange-keys/default/mira-barn/mira-barn-private.pem.")
+        box = app.screen.query_one("#" + field)
+        box.focus()
+        box.value = typed
+        await pilot.press("enter")
+        await pilot.pause(0.8)
+        assert "Nothing was kept" not in _status(app) and "mira-barn" not in _status(app)
+        assert _status(app).startswith(f"On, but there is no key file at {place}.")
+        await pilot.press("escape")
+
+    _run(app, steps)
+
+
+def test_a_passphrase_try_still_out_when_another_key_file_is_named_does_not_leave_the_line_saying_trying(
+        tmp_path, monkeypatch, grange_pushes):
+    """The app drops the answer of a try on a file the settings have moved on from, so the
+    panel never hears how it went."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    answer = threading.Event()
+
+    def open_key(path, typed="", kept=None):
+        if typed:
+            answer.wait(5)                               # the try with what was typed stays out
+        return None, grange_key.KeyProblem("missing", "there is no such file")
+
+    monkeypatch.setattr(grange, "open_key", open_key)
+    _store(monkeypatch)
+    app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        app.screen.query_one("#grange-passphrase").focus()
+        await pilot.press(*"hay", "enter")
+        await pilot.pause(0.3)
+        assert _status(app) == "Trying the key file with it…"
+        box = app.screen.query_one("#grange-key-file")
+        box.focus()
+        box.value = "~/keys/barn.pem"
+        await pilot.press("enter")
+        await pilot.pause(0.8)
+        assert _status(app).startswith("On, but there is no key file at ~/keys/barn.pem.")
+        answer.set()                                     # its answer is of the other file: nothing is said of it
+        await pilot.pause(0.5)
+        assert _status(app).startswith("On, but there is no key file at ~/keys/barn.pem.")
+        await pilot.press("escape")
+
+    try:
+        _run(app, steps)
+    finally:
+        answer.set()
 
 
 def test_the_workers_given_the_passphrase_are_not_described_by_what_they_are_given(tmp_path, monkeypatch,
