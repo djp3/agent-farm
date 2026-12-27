@@ -869,6 +869,14 @@ def test_a_secret_is_read_back_in_each_form_security_may_print_it(monkeypatch):
     assert REAL_READ_SECRET("grange-key/default/mira-barn")[0] == ("abc",)
 
 
+@pytest.mark.parametrize("printed", ["\n", ""])
+def test_a_keychain_item_with_nothing_in_it_is_no_secret(monkeypatch, printed):
+    """An item whose password was emptied (in Keychain Access, say): `security` prints an empty
+    line and ends well. A store that holds none gives no form at all, and says why."""
+    _security(monkeypatch, out=printed)
+    assert REAL_READ_SECRET("grange-key/default/mira-barn") == ((), "the Keychain holds none")
+
+
 def test_no_secret_kept_and_a_keychain_that_would_not_give_it_are_told_apart(monkeypatch):
     _security(monkeypatch, code=44)
     assert REAL_READ_SECRET("grange-key/default/mira-barn") == ((), "the Keychain holds none")

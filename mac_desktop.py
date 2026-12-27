@@ -211,8 +211,10 @@ def read_secret(name: str) -> tuple[tuple[str, ...], str]:
     if r.returncode != 0:
         return (), "the Keychain would not give it"
     said = r.stdout[:-1] if r.stdout.endswith("\n") else r.stdout
+    if not said:                        # an item with nothing in it: keep_secret() keeps no such one
+        return (), "the Keychain holds none"
     forms = [said]
-    if said and len(said) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", said):
+    if len(said) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", said):
         try:
             forms.append(bytes.fromhex(said).decode("utf-8"))
         except ValueError:
