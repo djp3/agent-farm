@@ -783,6 +783,44 @@ def test_a_statement_the_grange_did_not_take_is_tried_again_sooner_but_not_every
     assert grange.RETRY_S < grange.RESIGN_S
 
 
+@pytest.mark.parametrize("reply", [grange.Reply(None, "not running"), grange.Reply(409, "not newer"),
+                                   grange.Reply(200, found="no key"), grange.Reply(200, found="other key"),
+                                   grange.Reply(404, found="too old"), grange.Reply(503)])
+def test_a_list_that_keeps_changing_goes_no_sooner_to_a_grange_that_did_not_take_the_last(reply):
+    """Sessions change state all the time. A grange that takes nothing is tried every RETRY_S,
+    as the status says, not on every change."""
+    r = grange.Reporter()
+    lists = [[dict(A[0], state=state)] for state in ("busy", "waiting")]
+    assert r.next_push(lists[0], T) == lists[0]
+    r.done(reply, T, 7788)
+    assert all(r.next_push(lists[t % 2], T + t) is None for t in range(1, int(grange.RETRY_S)))
+    assert r.next_push(lists[1], T + grange.RETRY_S) == lists[1]
+    r.done(grange.Reply(204), T + grange.RETRY_S, 7788)
+    assert r.next_push(lists[0], T + grange.RETRY_S + 1) == lists[0]    # taken: a change goes at once again
+
+
+def test_a_grange_with_no_key_for_the_lead_agent_is_asked_on_schedule_however_the_list_changes(server):
+    g = server(entries=[])
+    r, who = grange.Reporter(), lead()
+    for t in range(60):                                  # a minute of snapshots, a change in each
+        push = r.next_push([dict(AGENTS[0], state="busy" if t % 2 else "waiting")], T + t)
+        if push is not None:
+            reply = REAL_PUT(g.port, who, push)
+            assert reply.kind == "no key"
+            r.done(reply, T + t, g.port)
+    assert len(g.asked) == 3 and g.got == []             # at 0, 20 and 40 s; it was once 60 times
+
+
+def test_turning_reporting_on_again_tries_at_once_whatever_the_last_answer_was():
+    r = grange.Reporter()
+    assert r.next_push(A, T) == A
+    r.done(grange.Reply(200, found="no key"), T, 7788)
+    assert r.next_push(None, T + 1) == []                # off: the empty list, as ever
+    r.done(grange.Reply(200, found="no key"), T + 1, 7788)
+    assert r.next_push(None, T + 2) is None
+    assert r.next_push(A, T + 3) == A                    # on again: not held off by answers from before
+
+
 def test_after_the_computer_slept_or_its_clock_moved_the_statement_is_signed_at_once():
     """The time is the clock's, which goes on through sleep: a statement that expired while
     the lid was shut is signed again on the first snapshot after. And a clock set back makes

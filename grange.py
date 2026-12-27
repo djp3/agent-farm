@@ -666,7 +666,9 @@ class Reporter:
     is due when the list changed in any way but order (a grange holds a reordered list to be
     the same one), RESIGN_S after one the grange took, so that the statement is signed again
     well before it expires, or RETRY_S after one it did not take, answered or not: a grange
-    that is down is tried again on that schedule. All of it rides on the snapshots, so a
+    that is down is tried again on that schedule. That schedule holds however the list
+    changes meanwhile: with sessions changing state every second, a grange that takes nothing
+    would otherwise be asked every second. All of it rides on the snapshots, so a
     monitor that stops taking them stops signing, and its sessions leave the boards when the
     last statement expires. Turning reporting off sends one empty list, for the caller to
     give a short life, so the boards drop these sessions at once."""
@@ -695,11 +697,15 @@ class Reporter:
             self.sent, agents, matched = None, [], 0
         else:
             key = self._key(agents)
-            wait = again_in(self.reply.kind) if self.reply is not None else RETRY_S
-            if key == self.sent and 0 <= now - self.last_try < wait:    # below 0: the clock was set back
-                return None
             if self.sent is None:           # just turned on: an answer from before says nothing now
                 self.reply = None
+            wait = again_in(self.reply.kind) if self.reply is not None else RETRY_S
+            # A list that changed goes at once only to a grange that took the last one. One
+            # that did not is tried no sooner for it: nothing of the new list could stand
+            # there, and each try costs it an answer, often a look at what it holds as well.
+            held_off = self.reply is not None and self.reply.kind != "accepted"
+            if (key == self.sent or held_off) and 0 <= now - self.last_try < wait:    # below 0: the clock was set back
+                return None
             self.sent = key
         self.out, self.last_try = True, now
         self._out_counts = (len(agents), max(matched, len(agents)))
