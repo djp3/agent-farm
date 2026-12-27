@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import mldsa
+from textual import events
 
 import desktop
 import grange
@@ -1418,6 +1419,39 @@ def test_the_lead_agent_id_is_typed_in_the_panel_and_one_that_is_no_id_is_not_sa
         await pilot.pause(2.5)
         assert app.settings.grange_lead_agent == "hay-loft"
         assert [who.lead_agent for who in grange_pushes.leads] == ["mira-barn", "mira-barn", "hay-loft"]
+        await pilot.press("escape")
+
+    _run(app, steps)
+
+
+@pytest.mark.parametrize("field,saved,typed", [("grange-lead", "grange_lead_agent", "hay-loft"),
+                                               ("grange-owner", "grange_owner", "hubot")])
+def test_the_window_going_behind_another_saves_nothing_half_typed(tmp_path, monkeypatch, grange_pushes,
+                                                                  field, saved, typed):
+    """Leaving a field saves it, and a window that loses the focus takes it from the field too.
+    Half an id would take the sessions off the boards and look for a key file under that name;
+    half a login would send them as someone else's."""
+    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.2)
+        box = app.screen.query_one("#" + field)
+        was = box.value
+        box.focus()
+        box.value = ""
+        await pilot.press(*typed[:3])                    # so far
+        app.post_message(events.AppBlur())               # another window comes to the front
+        await pilot.pause(1.5)
+        assert not box.has_focus and not app.app_focus
+        assert json.loads(p.read_text())[saved] == was and getattr(app.settings, saved) == was
+        assert len(grange_pushes) == 1 and "not saved" not in _status(app)
+        app.post_message(events.AppFocus())              # and this one again: the field has the focus back
+        await pilot.pause(0.3)
+        assert box.has_focus and box.value == typed[:3]
+        await pilot.press(*typed[3:], "tab")             # the rest, and leaving the field saves it
+        await pilot.pause(0.3)
+        assert json.loads(p.read_text())[saved] == typed
         await pilot.press("escape")
 
     _run(app, steps)

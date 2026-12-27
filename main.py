@@ -2070,6 +2070,11 @@ class SettingsScreen(Screen):
             self._say_passphrase(Text(words, style=RED))
 
     def on_input_blurred(self, event: Input.Blurred) -> None:
+        # The window going behind another takes the focus from the field as well, and Textual
+        # puts it back when the window is in front again. That is not leaving the field: what
+        # is typed so far may be half a login or half an id, and saving it would send as it.
+        if not self.app.app_focus or event.input.has_focus:
+            return
         if event.input.id == "grange-owner":
             self._commit_owner()
         elif event.input.id == "grange-lead":
