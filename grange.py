@@ -81,6 +81,9 @@ RETRY_S = 20.0          # and one it did not take is tried again after this
 FAREWELL_S = 30.0       # the life of the empty statement that turning reporting off sends
 QUIT_LIMIT_S = 1.0      # and the time that statement gets on the way out, when agent-farm quits
 LEFT = "nothing is signed after the statement on the way out"    # Reply.problem for a push it overtook
+AHEAD_MAX_MS = 100 * 365 * 86_400_000   # no statement serial is signed further past this computer's clock: 100 years
+AHEAD = ("the grange names a serial over 100 years ahead of this computer's clock, "
+         "and nothing is signed past that")                      # Reply.problem for a push not signed for it
 TIMEOUT_S = 3.0         # for one request in all: connecting, sending and the whole answer
 LOOKUP_GRACE_S = 0.25   # past that, how long a request to a host's name is waited for before it is given up
 FIRST_KEY_SERIAL = 1    # of the first key a super user signs: what a call is signed with before a grange has said
@@ -601,6 +604,15 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
     newest the grange has taken, whichever is highest, so a restart, a clock set back and a
     grange that has taken a later one are all the same case.
 
+    What a grange says it has taken is its word, unsigned, and when the grange is on another
+    computer anyone on the way can say it instead. Signed past on trust, one answer naming a
+    serial just short of the largest there is (grange_key.SERIAL_MAX) would have this lead
+    agent sign the last serials it has, and a grange that took one of them would take nothing
+    later under the key: only a new key would let it report again. So no serial is signed
+    further than AHEAD_MAX_MS past this computer's clock. That leaves room for any clock that
+    was once wrong, and the serials run to some 285,000 years. Such a push is answered with
+    AHEAD, what the grange named is not kept, and the next push begins by asking again.
+
     The put is a call, and signed as one beside the statement's own signature (_ask()),
     under the same key serial. A grange of 1.4.0 checks the call first, and refuses it with
     401 for what it would have refused the statement for: its group, its key, its time.
@@ -633,6 +645,9 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
             lead.left = lead.left or last
             now = int(time.time() * 1000)
             serial = max(now, lead.last_serial + 1, taken + 1)
+            if serial > now + AHEAD_MAX_MS:     # only what a grange named can put it there
+                lead.key_serial = None
+                return Reply(None, AHEAD)
             try:
                 body = grange_key.statement(lead.key, lead.group, lead.lead_agent, key_serial, serial,
                                             now + int(stands_s * 1000), agents)
@@ -654,8 +669,9 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
         if reason == NOT_NEWER and said.get("key_serial_taken") == key_serial \
                 and _whole(said.get("statement_serial_taken")):
             taken, again = said["statement_serial_taken"], True     # sign past it
-            with lead._lock:
-                lead.last_serial = max(lead.last_serial, taken)
+            if taken <= now + AHEAD_MAX_MS:     # one further ahead is not signed past, so not kept either
+                with lead._lock:
+                    lead.last_serial = max(lead.last_serial, taken)
         elif reason in ABOUT_THE_KEY or reason == NOT_NEWER:
             key_serial = lead.key_serial = None         # ask what it holds, and sign by that
             again = True
@@ -916,7 +932,7 @@ class Reporter:
             return f"On, but {grange} {r.problem}. {again}"
         if r.kind == "refused":
             return f"On, but the grange refused the statement ({r.code}: {r.problem}). {again}"
-        if here:
+        if here or r.problem == AHEAD:      # the grange answered: its port is open
             return f"On, but the push to {to} failed ({r.problem}). {again}"
         return (f"On, but the push to {to} failed ({r.problem}). A grange on another computer has to "
                 f"have opened its port to this one. {again}")
