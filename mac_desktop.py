@@ -185,7 +185,9 @@ def read_keychain(service: str, account: str) -> tuple[str | None, str]:
 
 
 SECRET_SERVICE = "agent-farm"   # the Keychain items agent-farm keeps for itself
-SECRET_NAME = re.compile(r"[A-Za-z0-9._/-]{1,200}")     # what a name may be: it goes into a command
+# What a name may be. It goes into a command, where one that begins with a hyphen could be
+# read as an option: a name begins with a letter or a digit, as on Linux.
+SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 SECRET_TIMEOUT_S = 30
 
 

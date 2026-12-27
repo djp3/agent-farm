@@ -387,7 +387,10 @@ class X11Host(SessionHost):
 
 
 SECRET_SERVICE = "agent-farm"   # the keyring items agent-farm keeps for itself
-SECRET_NAME = re.compile(r"[A-Za-z0-9._/-]{1,200}")
+# What a name may be. It is an argument of secret-tool's, which reads one that begins with a
+# hyphen as an option of its own (--help, for one, prints its help and ends well): a name
+# begins with a letter or a digit.
+SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 SECRET_TIMEOUT_S = 30           # the keyring may be asking the user to unlock it
 
 

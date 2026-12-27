@@ -666,6 +666,19 @@ def test_a_secret_that_cannot_be_written_and_an_item_that_is_not_text_are_said_n
     assert REAL_READ_SECRET(NAME) == ((), "what the keyring holds is not text")
 
 
+@pytest.mark.parametrize("name", ["--help", "--version", "-barn", "-", ".barn", "/barn", "", "a" * 201])
+def test_a_name_secret_tool_would_read_as_an_option_is_refused_unrun(monkeypatch, name):
+    """The name is an argument of secret-tool's. Asked to look up --help it prints its help and
+    ends well, so the help came back as the secret; asked to store under it, it kept nothing
+    and ended well. A name begins with a letter or a digit."""
+    calls = _secret_tool(monkeypatch, out=b"Usage:\n  secret-tool [OPTION...] attribute value ...\n")
+    assert REAL_READ_SECRET(name) == ((), "not a name a secret is kept under")
+    assert REAL_KEEP_SECRET(name, "hay") == "that is not a name a secret can be kept under"
+    assert calls == []
+    assert REAL_KEEP_SECRET("a" * 200, "hay") == "" and REAL_KEEP_SECRET(NAME, "hay") == ""    # the longest, and ours
+    assert all(not word.startswith("-") or word == "--label" for cmd, _ in calls for word in cmd[1:])
+
+
 def test_without_secret_tool_there_is_nowhere_to_keep_a_secret_and_the_desktop_says_so(monkeypatch):
     calls = _secret_tool(monkeypatch, there=False)
     assert "secret-tool is not installed" in REAL_KEEP_SECRET("grange-key/default/mira-barn", "hay")

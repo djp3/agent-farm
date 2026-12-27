@@ -22,6 +22,7 @@ import psutil
 import pytest
 
 import collector
+import linux_desktop
 import mac_desktop
 from desktop import Proc
 from mac_desktop import ITerm2Map
@@ -799,12 +800,22 @@ def test_a_secret_goes_to_security_on_its_standard_input_as_hex_never_on_a_comma
     assert kwargs["input"].count("\n") == 1 and "pâté" not in kwargs["input"]
 
 
-@pytest.mark.parametrize("name", ["", "two words", 'a"b', "a;b", "a\nb", "a\\b", "$HOME", "ü", "a" * 201])
+@pytest.mark.parametrize("name", ["", "two words", 'a"b', "a;b", "a\nb", "a\\b", "$HOME", "ü", "a" * 201,
+                                  "-barn", "--help", "-", ".barn", "/barn"])
 def test_a_name_that_would_not_go_into_a_command_as_one_word_is_refused_unrun(monkeypatch, name):
+    """Nor one that could be read as an option: a name begins with a letter or a digit."""
     calls = _security(monkeypatch)
     assert REAL_KEEP_SECRET(name, "hay") != "" and REAL_READ_SECRET(name)[0] == ()
     assert REAL_KEEP_SECRET("grange-key/default/mira-barn", "") != ""       # and nothing is not a secret
     assert calls == []
+
+
+def test_the_names_agent_farm_keeps_secrets_under_are_names_a_secret_can_have(monkeypatch):
+    calls = _security(monkeypatch)
+    for name in ("grange-key/default/mira-barn", "a" * 200, "9-lives", "a.b_c/d-e", "a"):
+        assert REAL_KEEP_SECRET(name, "hay") == "", name
+    assert len(calls) == 5
+    assert mac_desktop.SECRET_NAME.pattern == linux_desktop.SECRET_NAME.pattern      # one rule for both
 
 
 def test_a_secret_that_cannot_be_written_is_said_not_raised(monkeypatch):
