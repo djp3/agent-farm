@@ -70,20 +70,30 @@ def private_key_info(inner: bytes, oid: str = "608648016503040311") -> bytes:
     return der(0x30, der(0x02, b"\0") + der(0x30, der(0x06, bytes.fromhex(oid))) + der(0x04, inner))
 
 
-def locked(plain: bytes, passphrase: str) -> bytes:
-    """A key file that holds `plain` under a passphrase, wrapped as openssl wraps one: PBES2,
-    a key by PBKDF2 with HMAC-SHA256, then AES-256 in CBC mode."""
-    salt, iv, rounds = bytes(range(8)), bytes(range(16)), 2048
-    pad = 16 - len(plain) % 16
-    e = Cipher(algorithms.AES(hashlib.pbkdf2_hmac("sha256", passphrase.encode(), salt, rounds, 32)),
-               modes.CBC(iv)).encryptor()
-    data = e.update(plain + bytes([pad]) * pad) + e.finalize()
-    digest = der(0x30, der(0x06, bytes.fromhex("2a864886f70d0209")) + der(0x05, b""))
-    kdf = der(0x30, der(0x06, bytes.fromhex("2a864886f70d01050c"))
-              + der(0x30, der(0x04, salt) + der(0x02, rounds.to_bytes(2, "big")) + digest))
-    cipher = der(0x30, der(0x06, bytes.fromhex("60864801650304012a")) + der(0x04, iv))
-    how = der(0x30, der(0x06, bytes.fromhex("2a864886f70d01050d")) + der(0x30, kdf + cipher))
+def named(oid: str, *after: bytes) -> bytes:
+    """A way of locking, as a key file names one: its name, then whatever goes with it."""
+    return der(0x30, der(0x06, bytes.fromhex(oid)) + b"".join(after))
+
+
+SALT, IV, ROUNDS = bytes(range(8)), bytes(range(16)), 2048
+PBKDF2 = named("2a864886f70d01050c", der(0x30, der(0x04, SALT) + der(0x02, ROUNDS.to_bytes(2, "big"))
+                                         + named("2a864886f70d0209", der(0x05, b""))))        # with HMAC-SHA256
+AES_256_CBC = named("60864801650304012a", der(0x04, IV))
+
+
+def wrapped(data: bytes, kdf: bytes = PBKDF2, cipher: bytes = AES_256_CBC, scheme: bytes = b"") -> bytes:
+    """A key file whose encrypted part is `data`, locked as openssl locks one (PBES2, a key by
+    PBKDF2, then AES-256 in CBC mode) unless a way is given in place of one of those."""
+    how = scheme or named("2a864886f70d01050d", der(0x30, kdf + cipher))
     return pem_of(der(0x30, how + der(0x04, data)), "ENCRYPTED PRIVATE KEY")
+
+
+def locked(plain: bytes, passphrase: str) -> bytes:
+    """A key file that holds `plain` under a passphrase, wrapped as openssl wraps one."""
+    pad = 16 - len(plain) % 16
+    e = Cipher(algorithms.AES(hashlib.pbkdf2_hmac("sha256", passphrase.encode(), SALT, ROUNDS, 32)),
+               modes.CBC(IV)).encryptor()
+    return wrapped(e.update(plain + bytes([pad]) * pad) + e.finalize())
 
 
 # ---- the key file ----------------------------------------------------------------
@@ -355,6 +365,39 @@ def test_a_file_locked_some_other_way_is_refused_at_once_whatever_work_it_asks_f
     monkeypatch.setattr(serialization, "load_pem_private_key", lambda *a, **k: pytest.fail("handed on"))
     p = problem(pem_of(body.replace(old, new), "ENCRYPTED PRIVATE KEY"), PASSPHRASE)
     assert p.kind == "not a key" and "make new-key" in str(p)
+
+
+LAID_OUT_ANOTHER_WAY = {    # each a way agent-farm does not open, with what follows its name as that way has it
+    "AES-256-GCM, with its nonce and the length of its tag":
+        dict(cipher=named("60864801650304012e", der(0x30, der(0x04, bytes(12)) + der(0x02, b"\x10")))),
+    "a cipher with nothing after its name": dict(cipher=named("60864801650304012e")),
+    "scrypt, with its four numbers":
+        dict(kdf=named("2b06010401da47040b", der(0x30, der(0x04, SALT) + der(0x02, b"\x40\x00")
+                                                 + der(0x02, b"\x08") + der(0x02, b"\x01")))),
+    "a way from passphrase to key with nothing after its name": dict(kdf=named("2b06010401da47040b", der(0x05, b""))),
+    "another scheme with nothing after its name": dict(scheme=named("2a864886f70d010503", der(0x05, b""))),
+    "another scheme, and no more": dict(scheme=named("2a864886f70d010503")),
+}
+
+
+@pytest.mark.parametrize("which", LAID_OUT_ANOTHER_WAY)
+def test_a_way_of_locking_is_known_by_its_name_before_what_follows_the_name_is_read(monkeypatch, which):
+    """Above, one name is changed for another and what follows it is left as CBC's or PBKDF2's.
+    A real file locked another way has that way's own things after the name, and is told the
+    same: locked another way than make new-key's, and no work done on it."""
+    monkeypatch.setattr(grange_key.hashlib, "pbkdf2_hmac", lambda *a: pytest.fail("worked on it"))
+    p = problem(wrapped(bytes(64), **LAID_OUT_ANOTHER_WAY[which]), "hay")
+    assert p.kind == "not a key" and "make new-key" in str(p)
+
+
+def test_what_names_no_way_of_locking_holds_no_private_key():
+    for how in (der(0x30, b""), der(0x30, der(0x04, b"no name")), der(0x04, b"not a list")):
+        assert str(problem(wrapped(bytes(64), scheme=how), "hay")) == "it does not hold a private key"
+    for part in (dict(kdf=der(0x30, b"")), dict(cipher=der(0x30, der(0x04, IV)))):
+        assert str(problem(wrapped(bytes(64), **part), "hay")) == "it does not hold a private key"
+    for part in (dict(kdf=named("2a864886f70d01050c")),                        # PBKDF2 and AES-256-CBC by name,
+                 dict(cipher=named("60864801650304012a", der(0x02, b"\x10")))):  # with what follows not theirs
+        assert str(problem(wrapped(bytes(64), **part), "hay")) == "it does not hold a private key"
 
 
 def test_the_key_module_never_asks_the_library_to_read_a_file():

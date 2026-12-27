@@ -199,16 +199,17 @@ def _unwrap(der: bytes, passphrase: bytes) -> bytes:
     wrapper openssl writes. KeyProblem for any other wrapper (_other_wrapper()), for one that
     asks for more rounds than ROUNDS_MAX, and when what comes out is not padded as an
     encrypted key is, which is what a wrong passphrase gives nearly every time. ValueError
-    when the file is not such a structure."""
+    when the file is not such a structure. Each way is known by its name, and what follows a
+    name is read only once the name is one opened here: another way lays out what follows
+    its own (AES-GCM has a nonce and a length where CBC has 16 bytes)."""
     how, data = _fields(_one(der, _SEQUENCE), _SEQUENCE, _OCTETS)
-    scheme, params = _fields(how, _OID, _SEQUENCE)
-    if scheme != _PBES2:
+    if _fields(how, _OID)[0] != _PBES2:
         raise _other_wrapper()
-    kdf, enc = _fields(params, _SEQUENCE, _SEQUENCE)
-    kdf_oid, kdf_params = _fields(kdf, _OID, _SEQUENCE)
-    enc_oid, iv = _fields(enc, _OID, _OCTETS)
+    kdf, enc = _fields(_fields(how, _OID, _SEQUENCE)[1], _SEQUENCE, _SEQUENCE)
+    kdf_oid, enc_oid = _fields(kdf, _OID)[0], _fields(enc, _OID)[0]
     if kdf_oid != _PBKDF2 or enc_oid not in _AES_CBC:
         raise _other_wrapper()
+    kdf_params, iv = _fields(kdf, _OID, _SEQUENCE)[1], _fields(enc, _OID, _OCTETS)[1]
     salt, rounds = _fields(kdf_params, _OCTETS, _INTEGER)
     digest = "sha1"                                     # PBKDF2's own default
     for tag, value in _items(kdf_params)[2:]:
