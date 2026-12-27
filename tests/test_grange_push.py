@@ -464,7 +464,8 @@ def test_a_statement_still_not_newer_the_second_time_is_a_refusal_in_the_grange_
     who = lead()
     who.key_serial = 1
     reply = REAL_PUT(g.port, who, AGENTS)
-    assert reply == grange.Reply(409, "the newest this grange has taken has 1 and more") and reply.kind == "refused"
+    assert reply == grange.Reply(409, "the newest this grange has taken has 1 and more", reason="not_newer")
+    assert reply.kind == "refused"
     assert len(g.got) == 2 and who.last_serial > ahead   # tried twice, no more, and the next is past it
 
 
@@ -507,7 +508,8 @@ def test_a_signature_refused_though_the_grange_holds_this_key_is_shown_in_its_wo
     g = server(403, refusal("signature_invalid", "the signature does not check against the key of mira-barn"))
     who = lead()
     reply = REAL_PUT(g.port, who, AGENTS)
-    assert reply == grange.Reply(403, "the signature does not check against the key of mira-barn")
+    assert reply == grange.Reply(403, "the signature does not check against the key of mira-barn",
+                                 reason="signature_invalid")
     assert len(g.got) == 2 and len(g.asked) == 2 and who.key_serial is None
 
 
@@ -577,12 +579,12 @@ def test_a_reason_not_known_here_is_shown_by_its_words(server):
     g = server(409, refusal("quota_of_the_moon", "the moon is full"))
     who = lead()
     reply = REAL_PUT(g.port, who, AGENTS)
-    assert reply == grange.Reply(409, "the moon is full") and reply.kind == "refused"
+    assert reply == grange.Reply(409, "the moon is full", reason="quota_of_the_moon") and reply.kind == "refused"
     assert len(g.got) == 1 and who.key_serial is None    # and the next push asks what the grange holds
     for code, reason in ((400, "malformed"), (413, "body_too_large")):
         g = server(code, refusal(reason, "as the grange worded it"))
         who = lead()
-        assert REAL_PUT(g.port, who, AGENTS) == grange.Reply(code, "as the grange worded it")
+        assert REAL_PUT(g.port, who, AGENTS) == grange.Reply(code, "as the grange worded it", reason=reason)
         assert who.key_serial == 1                       # nothing about the key was refused
 
 
@@ -818,7 +820,10 @@ def test_the_log_notes_each_change_of_answer_once_and_never_a_session_or_who_sig
         grange.Reply(200, "another key for mira-barn in the group default (key serial 2)", found="other key"),
         grange.Reply(404, "the group 'staging' (it carries 'default')", found="no group"),
         grange.Reply(404, found="too old"), grange.Reply(503),
-        grange.Reply(409, "refuses the list as already expired: its clock is 12 min ahead", found="clock")]
+        grange.Reply(409, "refuses the list as already expired: its clock is 12 min ahead", found="clock"),
+        grange.Reply(403, "the signature does not check against the key of mira-barn", reason="signature_invalid"),
+        grange.Reply(None, "no answer in 3 s"),
+        grange.Reply(409, "mira-barn may not speak for the group staging")]
     with caplog.at_level(logging.INFO, logger="agent_farm.grange"):
         for t, reply in enumerate(replies):
             r.next_push([{"github_account": "octo-cat", "agent_name": secret, "state": "busy"}], T + t * 300)
@@ -834,8 +839,38 @@ def test_the_log_notes_each_change_of_answer_once_and_never_a_session_or_who_sig
                         "until make update",
                         "agent-grange on port 7788 is out of date (503) until make update",
                         "agent-grange on port 7788 refuses the statement for its time: its clock and this "
-                        "computer's differ"]
+                        "computer's differ",
+                        "agent-grange on port 7788 refused the statement (403, signature_invalid)",
+                        "agent-grange on port 7788: no answer in 3 s",
+                        "agent-grange on port 7788 refused the statement (409, with no reason code)"]
     assert not any(secret in m or "octo-cat" in m or "mira-barn" in m or "staging" in m for m in messages)
+
+
+@pytest.mark.parametrize("reason,logged", [
+    ("signature_invalid", "signature_invalid"), ("quota_of_the_moon", "quota_of_the_moon"),
+    ("mira-barn", "with no reason code"), ("the key of mira-barn", "with no reason code"),
+    ("Mira", "with no reason code"), ("", "with no reason code"), (None, "with no reason code"),
+])
+def test_the_log_has_the_code_of_a_refusal_and_never_the_grange_s_words(server, caplog, reason, logged):
+    """A grange's words for a refusal say which lead agent. They are for the status line; the
+    log has the status and the code, and a code that is not shaped like one is not written."""
+    g = server(403, refusal(reason, "the signature does not check against the key of mira-barn"))
+    reply = REAL_PUT(g.port, lead(), AGENTS)
+    assert reply.kind == "refused" and "mira-barn" in reply.problem
+    r = grange.Reporter()
+    r.next_push(AGENTS, T)
+    with caplog.at_level(logging.INFO, logger="agent_farm.grange"):
+        r.done(reply, T, g.port)
+    assert [rec.getMessage() for rec in caplog.records] == [
+        f"agent-grange on port {g.port} refused the statement (403, {logged})"]
+    assert "the key of mira-barn" in r.words(True, "", g.port, T)       # the status line still says why
+
+
+def test_a_view_refused_in_the_grange_s_words_carries_its_code_too(server):
+    g = server(view=(409, refusal("view_not_given", "nothing of mira-barn is shown")))
+    assert REAL_PUT(g.port, lead(), AGENTS) == grange.Reply(409, "nothing of mira-barn is shown",
+                                                            reason="view_not_given")
+    assert g.got == []
 
 
 # ---- the key file and its passphrase ---------------------------------------------------
