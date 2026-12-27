@@ -360,8 +360,9 @@ def _call(port: int, method: str, path: str, body: bytes | None = None,
     A host's name has to be looked up before there is a connection to shut down, and the
     system's lookup takes as long as it takes: half a minute, where the name server does not
     answer. So a request to a name runs on a thread of its own, and is given up when the
-    limit has passed. The thread ends by itself, and whatever it gets then is dropped. An IP
-    address is looked up nowhere, and its request runs here."""
+    limit has passed. The thread ends by itself, and whatever it gets then is dropped: a name
+    found, or a connection made, after the limit has passed is sent nothing (_request()). An
+    IP address is looked up nowhere, and its request runs here."""
     limit = TIMEOUT_S if limit is None else limit
     if address.is_number(host):
         return _request(host, port, method, path, body, most, limit, signed)
@@ -395,9 +396,14 @@ def _request(host: str, port: int, method: str, path: str, body: bytes | None, m
     if body is not None:
         headers["Content-Type"] = "application/json"
     try:
-        conn.request(method, path, body=body, headers=headers)
-        if late.is_set():               # ran out while connecting, before there was a socket to cut
+        # The lookup and the connecting come first, by themselves: there is no socket to cut
+        # until they are over, so the timer cannot end them. A call that has run out by then
+        # is sent nowhere. It has been answered as one that got no answer, or is about to be,
+        # and a statement sent after that would stand at a grange the status calls unreached.
+        conn.connect()
+        if late.is_set():
             raise TimeoutError
+        conn.request(method, path, body=body, headers=headers)
         r = conn.getresponse()
         data = r.read(most + 1)
     except ConnectionRefusedError:

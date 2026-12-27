@@ -136,6 +136,43 @@ def test_a_name_that_takes_long_to_look_up_holds_a_call_no_longer_than_its_limit
     assert took < 0.3 + grange.LOOKUP_GRACE_S + 0.5, took
 
 
+def _found_after(monkeypatch, name, seconds):
+    """The system's lookup, stood in for: `name` is this computer, found after `seconds`."""
+    real, found = socket.getaddrinfo, threading.Event()
+
+    def slow(host, *args, **kwargs):
+        if host != name:
+            return real(host, *args, **kwargs)
+        time.sleep(seconds)
+        found.set()
+        return real("127.0.0.1", *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow)
+    return found
+
+
+def test_a_name_found_after_the_limit_has_passed_is_sent_nothing(monkeypatch, signed):
+    """The call has been answered as one that got no answer. A statement sent all the same,
+    once the name is found, would stand at the grange while the status line says the push
+    failed, and quitting would not take it down: only a statement the grange is known to
+    have taken is followed by the empty one."""
+    g = signed()
+    found = _found_after(monkeypatch, "slow.example", 0.8)
+    who = lead()
+    who.key_serial = 1                                   # known from before: the call is the statement itself
+    assert REAL_PUT(g.port, who, AGENTS, limit=0.3, host="slow.example") == grange.Reply(None, "no answer in 0.3 s")
+    assert found.wait(5)
+    time.sleep(0.5)                                      # long enough to connect and send, were anything sent
+    assert g.calls == [] and g.statements == []
+
+
+def test_a_name_found_inside_the_limit_gets_its_call(monkeypatch, signed):
+    g = signed()
+    _found_after(monkeypatch, "barn.example", 0.2)
+    assert REAL_PUT(g.port, lead(), AGENTS, limit=2.0, host="barn.example") == grange.Reply(204)
+    assert g.routes() == ["GET /v1/mesh/gossip", "PUT /v1/statement"] and g.statements[0]["agents"] == AGENTS
+
+
 def test_a_name_with_no_address_says_so_in_words_of_its_own(monkeypatch):
     def none(host, *args, **kwargs):
         raise socket.gaierror(socket.EAI_NONAME, "nodename nor servname provided, or not known")
