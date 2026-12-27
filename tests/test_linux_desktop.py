@@ -622,7 +622,7 @@ def test_a_secret_goes_to_the_keyring_on_standard_input_never_on_a_command_line(
 
 
 def test_a_secret_is_read_back_from_the_keyring(monkeypatch):
-    calls = _secret_tool(monkeypatch, out="pâté words\n".encode("utf-8"))
+    calls = _secret_tool(monkeypatch, out="pâté words".encode("utf-8"))    # as the tool writes one to a program
     assert REAL_READ_SECRET("grange-key/default/mira-barn") == (("pâté words",), "")
     assert calls[0][0] == ["/usr/bin/secret-tool", "lookup", "service", "agent-farm",
                            "account", "grange-key/default/mira-barn"]
@@ -653,6 +653,26 @@ def test_a_secret_is_kept_and_read_as_utf8_whatever_the_locale_writes_text_in(tm
     in the locale's encoding, so keeping this one raised there. The locale is not asked now:
     the secret is its UTF-8 on the way in and on the way out."""
     secret = "pâté 牧场"
+    body = f"print(ascii((linux_desktop.keep_secret(NAME, {secret!a}), linux_desktop.read_secret(NAME))))"
+    assert _a_python_of_its_own(tmp_path, body, LC_ALL="C") == ascii(("", ((secret,), "")))
+    assert (tmp_path / "secret-tool.kept").read_bytes() == secret.encode("utf-8")
+
+
+ENDS = ["hay\n", "hay\n\n", "\n", "a\rb", "a\r\nb", "hay\r", " hay "]
+
+
+@pytest.mark.parametrize("secret", ENDS)
+def test_a_secret_comes_back_from_the_keyring_whole_its_line_feeds_included(monkeypatch, secret):
+    """secret-tool keeps a secret as the bytes it is given and writes them back with nothing
+    added, unless it writes to a terminal (seen with libsecret-tools 0.21.7 and a keyring made
+    for the purpose). One line feed was taken off the end all the same, so a secret that ends
+    in one came back without it; and read as text, a carriage return came back a line feed."""
+    _secret_tool(monkeypatch, out=secret.encode("utf-8"))
+    assert REAL_READ_SECRET(NAME) == ((secret,), "")
+
+
+@pytest.mark.parametrize("secret", ENDS)
+def test_what_is_kept_is_what_is_read_back_through_a_stand_in_secret_tool(tmp_path, secret):
     body = f"print(ascii((linux_desktop.keep_secret(NAME, {secret!a}), linux_desktop.read_secret(NAME))))"
     assert _a_python_of_its_own(tmp_path, body, LC_ALL="C") == ascii(("", ((secret,), "")))
     assert (tmp_path / "secret-tool.kept").read_bytes() == secret.encode("utf-8")

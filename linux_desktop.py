@@ -403,7 +403,8 @@ def secret_tool() -> str:
 def read_secret(name: str) -> tuple[tuple[str, ...], str]:
     """A secret keep_secret() put in the keyring, as (forms, why not). It comes back as bytes
     and is read as UTF-8, which is how keep_secret() wrote it, whatever the session's locale
-    writes text in."""
+    writes text in. It is what secret-tool writes, whole: the tool ends it with a line feed
+    for a terminal and not for a program, so a line feed at the end is the secret's own."""
     tool = secret_tool()
     if not tool:
         return (), "secret-tool is not installed"
@@ -416,11 +417,10 @@ def read_secret(name: str) -> tuple[tuple[str, ...], str]:
         return (), "the keyring did not answer"
     except OSError:
         return (), "secret-tool would not run"
-    said = r.stdout[:-1] if r.stdout.endswith(b"\n") else r.stdout
-    if r.returncode != 0 or not said:
+    if r.returncode != 0 or not r.stdout:
         return (), "the keyring holds none"
     try:
-        return (said.decode("utf-8"),), ""
+        return (r.stdout.decode("utf-8"),), ""
     except UnicodeDecodeError:          # not one keep_secret() put there
         return (), "what the keyring holds is not text"
 
