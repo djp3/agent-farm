@@ -122,6 +122,8 @@ def load(path: Path, passphrase: str = "") -> Key:
         raise KeyProblem("missing", "there is no such file") from None
     except OSError as e:
         raise KeyProblem("unreadable", e.strerror or type(e).__name__) from None
+    except ValueError:                                  # a NUL in it, or half of a two-part character:
+        raise KeyProblem("unreadable", "that is not a name a file can have") from None      # the system is not asked
     if len(pem) > KEY_FILE_MAX:
         raise KeyProblem("not a key", "it is too long to be a key file")
     return read(pem, passphrase)

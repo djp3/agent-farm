@@ -21,9 +21,11 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, mldsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+import grange
 import grange_key
 from grange_key import KeyProblem
 
+REAL_OPEN_KEY = grange.open_key         # conftest gives every test a stand-in for the module's
 DATA = Path(__file__).parent / "data" / "grange"
 PEM = (DATA / "throwaway-private.pem").read_bytes()
 PASSPHRASE = "a made-up passphrase for the tests"
@@ -433,6 +435,21 @@ def test_loading_a_file(tmp_path):
     with pytest.raises(KeyProblem) as e:
         grange_key.load(path, PASSPHRASE)
     assert e.value.kind == "not a key" and "long" in str(e.value)
+
+
+@pytest.mark.parametrize("name", ["barn\0-private.pem", "\0", "barn\ud800-private.pem"])
+def test_a_name_no_file_can_have_is_a_problem_with_a_name_never_an_error(tmp_path, name):
+    """A NUL comes along unseen in text that is pasted. Python turns such a name away itself,
+    before the system is asked, with an error that is not the system's."""
+    for path in (tmp_path / name, str(tmp_path / name), Path(name)):
+        with pytest.raises(KeyProblem) as e:
+            grange_key.load(path, PASSPHRASE)
+        assert e.value.kind == "unreadable" and str(e.value) == "that is not a name a file can have"
+    with pytest.raises(KeyProblem) as e:                # as the settings would name it
+        grange_key.load(grange_key.key_file("default", "mira-barn", f"~/keys/{name}"), PASSPHRASE)
+    assert e.value.kind == "unreadable"
+    key, why = REAL_OPEN_KEY(tmp_path / name, PASSPHRASE, lambda: pytest.fail("the store was asked"))
+    assert key is None and why.kind == "unreadable"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
