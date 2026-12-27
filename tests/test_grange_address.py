@@ -173,6 +173,57 @@ def test_a_name_found_inside_the_limit_gets_its_call(monkeypatch, signed):
     assert g.routes() == ["GET /v1/mesh/gossip", "PUT /v1/statement"] and g.statements[0]["agents"] == AGENTS
 
 
+DEAD = "192.0.2.1"                  # an address kept for examples: nothing is ever sent to it here
+
+
+def _addresses(monkeypatch, name, addresses):
+    """The system's lookup and connecting, stood in for: `name` has these addresses, in this
+    order, and a connect to DEAD gets no answer, as when a firewall drops it: it waits out
+    the time it was given. The time each such connect was given is what comes back. Nothing
+    reaches the network."""
+    real_lookup, real_connect, given = socket.getaddrinfo, socket.socket.connect, []
+
+    def lookup(host, port, *args, **kwargs):
+        if host != name:
+            return real_lookup(host, port, *args, **kwargs)
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (a, port)) for a in addresses]
+
+    def connect(self, where):
+        if where[0] != DEAD:
+            return real_connect(self, where)
+        given.append(self.gettimeout())
+        time.sleep(self.gettimeout())
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    return given
+
+
+def test_a_name_whose_first_address_gives_no_answer_is_reached_at_its_second(monkeypatch, signed):
+    """An IPv6 address a firewall drops, say, beside an IPv4 one that works. Each address had
+    the whole of the call's time to be connected to, so none was left for the second, and a
+    grange every other program reached by that name was never reported to."""
+    g = signed()
+    given = _addresses(monkeypatch, "two.example", [DEAD, "127.0.0.1"])
+    began = time.monotonic()
+    assert REAL_PUT(g.port, lead(), AGENTS, limit=1.0, host="two.example") == grange.Reply(204)
+    took = time.monotonic() - began
+    assert g.routes() == ["GET /v1/mesh/gossip", "PUT /v1/statement"] and g.statements[0]["agents"] == AGENTS
+    assert len(given) == 2 and all(0.4 < share <= 0.5 for share in given), given    # half of each call's time
+    assert took < 2 * 1.0, took                                                     # and each call inside its own
+
+
+def test_a_name_none_of_whose_addresses_answers_takes_the_call_s_time_and_no_more(monkeypatch):
+    given = _addresses(monkeypatch, "none.example", [DEAD, DEAD, DEAD])
+    began = time.monotonic()
+    reply = REAL_PUT(7788, lead(), AGENTS, limit=0.6, host="none.example")
+    took = time.monotonic() - began
+    assert reply == grange.Reply(None, "no answer in 0.6 s")
+    assert took < 0.6 + grange.LOOKUP_GRACE_S + 0.3, took
+    assert len(given) == 3 and sum(given) <= 0.6 + 0.01, given       # all three tried, inside the one limit
+
+
 def test_a_name_with_no_address_says_so_in_words_of_its_own(monkeypatch):
     def none(host, *args, **kwargs):
         raise socket.gaierror(socket.EAI_NONAME, "nodename nor servname provided, or not known")

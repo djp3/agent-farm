@@ -355,7 +355,8 @@ def _call(port: int, method: str, path: str, body: bytes | None = None,
     `limit` (TIMEOUT_S when none is given) bounds the whole request, not just each wait: a
     timer shuts the connection down when it runs out, which wakes a read that is blocked on
     it, so a grange that answers a byte at a time can't hold the push (and so every push after
-    it, one being out at a time).
+    it, one being out at a time). The addresses of a name have that time between them to be
+    connected to (_Connection), so one that gives no answer leaves time for the next.
 
     A host's name has to be looked up before there is a connection to shut down, and the
     system's lookup takes as long as it takes: half a minute, where the name server does not
@@ -374,10 +375,48 @@ def _call(port: int, method: str, path: str, body: bytes | None = None,
     return got[0] if got else (None, b"", f"no answer in {limit:g} s")
 
 
+class _Connection(http.client.HTTPConnection):
+    """A connection whose connecting gives the addresses of a host's name the call's time
+    between them. http.client's own gives each address the whole of it, so a name whose first
+    address gives no answer (an IPv6 address a firewall drops, beside an IPv4 one that works)
+    has none left when the second is reached, and the grange there is never reported to. Here
+    each address in turn gets an even share of what is left of the limit, which counts from
+    before the name is looked up: the last gets all that remains, and one that fails at once
+    (refused, no route) costs the others nothing."""
+
+    def __init__(self, host: str, port: int, limit: float) -> None:
+        super().__init__(host, port, timeout=limit)
+        self.until = time.monotonic() + limit
+
+    def connect(self) -> None:
+        found = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        failed: OSError | None = None
+        for n, (family, kind, proto, _, where) in enumerate(found):
+            left = self.until - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            sock = socket.socket(family, kind, proto)
+            try:
+                sock.settimeout(left / (len(found) - n))
+                sock.connect(where)
+            except OSError as e:            # the last one's is the call's, as http.client has it
+                sock.close()
+                failed = e
+                continue
+            sock.settimeout(self.timeout)   # for each wait from here on, as http.client sets it
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)     # and this, as it does
+            except OSError:
+                pass
+            self.sock = sock
+            return
+        raise failed or OSError("no address to connect to")
+
+
 def _request(host: str, port: int, method: str, path: str, body: bytes | None, most: int, limit: float,
              signed: dict[str, str] | None) -> tuple[int | None, bytes, str]:
     """_call()'s request, on whichever thread it runs."""
-    conn = http.client.HTTPConnection(host, port, timeout=limit)
+    conn = _Connection(host, port, limit)
     late, lock = threading.Event(), threading.Lock()
 
     def cut() -> None:
