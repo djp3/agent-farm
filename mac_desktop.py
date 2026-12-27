@@ -188,7 +188,8 @@ SECRET_SERVICE = "agent-farm"   # the Keychain items agent-farm keeps for itself
 # What a name may be. It goes into a command, where one that begins with a hyphen could be
 # read as an option: a name begins with a letter or a digit, as on Linux.
 SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
-SECRET_TIMEOUT_S = 30
+SECRET_TIMEOUT_S = 120          # for keeping one and for reading one alike: macOS may be showing a dialog
+#                                 either time, to allow it or to unlock the Keychain
 SECURITY_LINE_MOST = 4095       # characters of a line `security -i` takes, its line feed among them: what
 #                                 is past them it runs as another command (macOS 27.2)
 
@@ -201,7 +202,7 @@ def read_secret(name: str) -> tuple[tuple[str, ...], str]:
         return (), "not a name a secret is kept under"
     cmd = [SECURITY, "find-generic-password", "-s", SECRET_SERVICE, "-a", name, "-w"]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=KEYCHAIN_TIMEOUT_S)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=SECRET_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         return (), "the Keychain did not answer"
     except OSError:

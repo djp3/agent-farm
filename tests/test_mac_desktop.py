@@ -869,6 +869,23 @@ def test_a_secret_is_read_back_in_each_form_security_may_print_it(monkeypatch):
     assert REAL_READ_SECRET("grange-key/default/mira-barn")[0] == ("abc",)
 
 
+def test_keeping_a_secret_waits_for_the_keychain_as_long_as_reading_one_does(monkeypatch):
+    """A locked Keychain asks for its password before a secret is kept as much as before one is
+    read. Keeping gave up after half a minute where reading waited two, so a user who took
+    longer over the same dialog was told the Keychain did not answer, and nothing was kept."""
+    calls = _security(monkeypatch, out="hay\n")
+    assert REAL_KEEP_SECRET("grange-key/default/mira-barn", "hay") == ""
+    assert REAL_READ_SECRET("grange-key/default/mira-barn") == (("hay",), "")
+    (_, keeping), (_, reading) = calls
+    assert keeping["timeout"] == reading["timeout"] == mac_desktop.SECRET_TIMEOUT_S >= 120
+
+    def never(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+    monkeypatch.setattr(mac_desktop.subprocess, "run", never)
+    assert REAL_KEEP_SECRET("grange-key/default/mira-barn", "hay") == "the Keychain did not answer"
+    assert REAL_READ_SECRET("grange-key/default/mira-barn") == ((), "the Keychain did not answer")
+
+
 @pytest.mark.parametrize("printed", ["\n", ""])
 def test_a_keychain_item_with_nothing_in_it_is_no_secret(monkeypatch, printed):
     """An item whose password was emptied (in Keychain Access, say): `security` prints an empty
