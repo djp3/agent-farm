@@ -1549,8 +1549,90 @@ def test_the_lead_agent_id_is_typed_in_the_panel_and_one_that_is_no_id_is_not_sa
     _run(app, steps)
 
 
+def test_the_key_file_is_named_in_the_panel_which_starts_out_showing_the_usual_place(tmp_path, monkeypatch,
+                                                                                    grange_pushes):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    opened = []
+
+    def open_key(path, typed="", kept=None):
+        opened.append(path)
+        return None, grange_key.KeyProblem("missing", "there is no such file")
+
+    monkeypatch.setattr(grange, "open_key", open_key)
+    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+    usual = "~/agent-grange-keys/default/mira-barn/mira-barn-private.pem"
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.2)
+        box = app.screen.query_one("#grange-key-file")
+        assert box.value == usual and app.settings.grange_key_file == ""
+        box.focus()
+        await pilot.press("enter")                       # the usual place, entered as it stands, names no file
+        await pilot.pause(0.2)
+        assert app.settings.grange_key_file == "" and "grange_key_file" not in json.loads(p.read_text())
+        box.value = "keys/barn.pem"
+        await pilot.press("enter")
+        await pilot.pause(0.2)
+        assert "'keys/barn.pem' is not a whole path (one begins with / or ~), so it was not saved" in _status(app)
+        assert app.settings.grange_key_file == ""
+        await pilot.press("home", "~", "/")              # being put right: the note goes
+        await pilot.pause(0.2)
+        assert "not a whole path" not in _status(app) and box.value == "~/keys/barn.pem"
+        await pilot.press("enter")
+        await pilot.pause(0.8)
+        assert json.loads(p.read_text())["grange_key_file"] == "~/keys/barn.pem"
+        assert opened[-1] == tmp_path / "keys" / "barn.pem"
+        assert "there is no key file at ~/keys/barn.pem" in _status(app)
+        box.value = ""
+        await pilot.press("tab")                         # emptied and left: the usual place again
+        await pilot.pause(0.8)
+        assert json.loads(p.read_text())["grange_key_file"] == "" and box.value == usual
+        assert opened[-1] == tmp_path / "agent-grange-keys" / "default" / "mira-barn" / "mira-barn-private.pem"
+        box.value = str(tmp_path / "agent-grange-keys" / "default" / "mira-barn" / "mira-barn-private.pem")
+        box.focus()
+        await pilot.press("enter")                       # the usual place written out in full is still no name
+        await pilot.pause(0.2)
+        assert app.settings.grange_key_file == "" and box.value == usual
+        await pilot.press("escape")
+
+    _run(app, steps)
+
+
+def test_the_key_file_field_follows_the_lead_agent_id_until_a_file_is_named(tmp_path, monkeypatch, grange_pushes):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat", grange_lead_agent="")
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.2)
+        lead, box = app.screen.query_one("#grange-lead"), app.screen.query_one("#grange-key-file")
+        assert box.value == "" and box.placeholder == "found by the lead agent id"
+        lead.focus()
+        await pilot.press(*"hay-loft", "enter")
+        await pilot.pause(0.3)
+        assert box.value == "~/agent-grange-keys/default/hay-loft/hay-loft-private.pem"
+        await pilot.press("tab")                         # the next field is the key file's, before the passphrase's
+        assert box.has_focus
+        box.value = "/keys/barn.pem"
+        await pilot.press("tab")
+        await pilot.pause(0.3)
+        assert app.screen.query_one("#grange-passphrase").has_focus
+        assert app.settings.grange_key_file == "/keys/barn.pem"
+        lead.focus()
+        lead.value = ""
+        await pilot.press(*"mira-barn", "enter")
+        await pilot.pause(0.3)
+        assert app.settings.grange_lead_agent == "mira-barn"
+        assert box.value == "/keys/barn.pem" and app.settings.grange_key_file == "/keys/barn.pem"
+        await pilot.press("escape")
+
+    _run(app, steps)
+
+
 @pytest.mark.parametrize("field,saved,typed", [("grange-lead", "grange_lead_agent", "hay-loft"),
-                                               ("grange-owner", "grange_owner", "hubot")])
+                                               ("grange-owner", "grange_owner", "hubot"),
+                                               ("grange-key-file", "grange_key_file", "/keys/barn.pem")])
 def test_the_window_going_behind_another_saves_nothing_half_typed(tmp_path, monkeypatch, grange_pushes,
                                                                   field, saved, typed):
     """Leaving a field saves it, and a window that loses the focus takes it from the field too.
@@ -1562,14 +1644,14 @@ def test_the_window_going_behind_another_saves_nothing_half_typed(tmp_path, monk
         await pilot.press("s")
         await pilot.pause(0.2)
         box = app.screen.query_one("#" + field)
-        was = box.value
+        was = getattr(app.settings, saved)
         box.focus()
         box.value = ""
         await pilot.press(*typed[:3])                    # so far
         app.post_message(events.AppBlur())               # another window comes to the front
         await pilot.pause(1.5)
         assert not box.has_focus and not app.app_focus
-        assert json.loads(p.read_text())[saved] == was and getattr(app.settings, saved) == was
+        assert json.loads(p.read_text()).get(saved, "") == was and getattr(app.settings, saved) == was
         assert len(grange_pushes) == 1 and "not saved" not in _status(app)
         app.post_message(events.AppFocus())              # and this one again: the field has the focus back
         await pilot.pause(0.3)

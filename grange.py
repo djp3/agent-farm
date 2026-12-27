@@ -630,6 +630,14 @@ def open_key(path: Path, typed: str = "", kept=None) -> tuple[grange_key.Key | N
     return None, problem
 
 
+def shown_path(path: Path | str) -> str:
+    """A path as it is shown: with ~ for the home folder when it lies there."""
+    where, home = str(path), str(Path.home())
+    if where == home or where.startswith(home + os.sep):
+        where = "~" + where[len(home):]
+    return where
+
+
 def not_ready(owner: str, lead_agent: str, path: Path | None = None,
               problem: grange_key.KeyProblem | None = None) -> str:
     """Why nothing can be signed yet, as the words after "On, but"; "" when there is an owner,
@@ -641,10 +649,7 @@ def not_ready(owner: str, lead_agent: str, path: Path | None = None,
                 "go under, which your group's super user makes a key for.")
     if problem is None:
         return ""
-    where = str(path)
-    home = str(Path.home())
-    if where == home or where.startswith(home + os.sep):
-        where = "~" + where[len(home):]
+    where = shown_path(path)
     if problem.kind == "missing":
         return (f"there is no key file at {where}. Your group's super user makes one "
                 "(make new-key in agent-grange) and sends it to you.")
