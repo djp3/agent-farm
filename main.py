@@ -3159,6 +3159,12 @@ class AgentFarm(App):
         self._grange_key_busy = False
         if wanted != self._grange_wanted():            # the settings moved on; the next tick opens theirs
             return
+        if self.grange_lead is not None and (key is None or key.public == self.grange_lead.key.public):
+            # This began with no key open, so one is open because a passphrase typed in Settings
+            # opened the file since (_grange_passphrase_tried), while this waited on the store,
+            # which can be as long as its prompt is left unanswered. What it found is from
+            # before that: the key stays open, and what the grange has said of it is kept.
+            return
         before = self.grange_key_problem.kind if self.grange_key_problem else None
         if key is not None:
             # Neither line names the lead agent or the file: either can hold a person's name.

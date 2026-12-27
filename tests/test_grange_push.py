@@ -1170,6 +1170,42 @@ def test_a_key_file_that_needs_its_passphrase_waits_for_it_and_then_signs(tmp_pa
     _run(app, steps)
 
 
+def test_a_passphrase_that_opened_the_key_is_not_undone_by_a_later_answer_from_the_store(
+        tmp_path, monkeypatch, grange_pushes, grange_test_key):
+    """Opening the key with the passphrase the store keeps can wait on the store: a locked
+    keyring asks to be unlocked. A passphrase typed meanwhile opens the key, and the store's
+    answer, when it comes, is from before that."""
+    asked, answered = threading.Event(), threading.Event()
+
+    def open_key(path, typed="", kept=None):
+        if typed == "hay":
+            return grange_test_key, None
+        asked.set()
+        answered.wait(5)                                 # the store, with its prompt up
+        return None, grange_key.KeyProblem("locked", "it needs its passphrase")
+
+    monkeypatch.setattr(grange, "open_key", open_key)
+    _store(monkeypatch)
+    app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+
+    async def steps(app, pilot):
+        assert asked.wait(5) and grange_pushes == [] and app._grange_key_busy
+        app.try_grange_passphrase("hay")
+        await pilot.pause(0.5)
+        assert grange_pushes == [(grange.DEFAULT_PORT, EXPECTED)]
+        who = app.grange_lead
+        answered.set()                                   # the prompt is dismissed: the store keeps none
+        await pilot.pause(1.5)
+        assert not app._grange_key_busy
+        assert app.grange_lead is who and app.grange_key_problem is None
+        assert "2 sessions signed and sent" in app.grange_words()
+        # The same key from the store changes nothing either: the serials signed so far are kept.
+        app._grange_key_opened(app._grange_wanted(), grange_test_key, None)
+        assert app.grange_lead is who and len(grange_pushes) == 1
+
+    _run(app, steps)
+
+
 def test_a_key_file_that_is_not_there_is_looked_for_again_and_found(tmp_path, monkeypatch, grange_pushes,
                                                                     grange_test_key):
     monkeypatch.setattr(grange, "RETRY_S", 0.5)
