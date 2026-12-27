@@ -71,6 +71,7 @@ RESIGN_S = 100.0        # a statement the grange took is signed again after this
 RETRY_S = 20.0          # and one it did not take is tried again after this
 FAREWELL_S = 30.0       # the life of the empty statement that turning reporting off sends
 QUIT_LIMIT_S = 1.0      # and the time that statement gets on the way out, when agent-farm quits
+LEFT = "nothing is signed after the statement on the way out"    # Reply.problem for a push it overtook
 TIMEOUT_S = 3.0         # for one request in all: connecting, sending and the whole answer
 FIELD_MAX = 256         # bytes in each string the grange accepts
 AGENTS_MAX = 200        # agents in one statement
@@ -101,6 +102,7 @@ HISTORY_SAVE_S = 60.0        # a span that only grows is saved at most this ofte
 # 39 characters. The underscore is for Enterprise Managed Users, whose logins are
 # handle_shortcode (mira_acme); refused, their sessions could never be reported.
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|[-_](?=[A-Za-z0-9])){0,38}")
+_CODE = re.compile(r"[a-z]+(?:_[a-z]+)*")      # a refusal's reason, when it is one: _reason()
 
 log = logging.getLogger("agent_farm.grange")
 
@@ -272,10 +274,13 @@ def report(sessions, entries: list[dict], owner: str,
 class Reply:
     """How one push went: the HTTP status, or None when nothing answered; what went wrong in a
     few words ("" when the grange took the statement); and `found`, the kind of trouble when
-    it took a look at what the grange holds to tell (the status alone says "refused")."""
+    it took a look at what the grange holds to tell (the status alone says "refused").
+    `reason` is the grange's code for a refusal shown in its own words, which is what the log
+    has of one: the words are for the status line, and can name the lead agent."""
     code: int | None
     problem: str = ""
     found: str = ""
+    reason: str = ""
 
     @property
     def kind(self) -> str:
@@ -309,6 +314,14 @@ def _words(said: dict) -> str:
     """The "error" of a refusal, made safe to show on one line."""
     e = said.get("error")
     return " ".join(e.split())[:200] if isinstance(e, str) else ""
+
+
+def _reason(said: dict) -> str:
+    """The code a refusal gives for why (REASON), when it is shaped like one, else "": lowercase
+    letters and underscores, as every code of agent-grange's is. It is a name for a rule, never
+    for a person, a lead agent or a group, so it can go where the words can't."""
+    r = said.get(REASON)
+    return r if isinstance(r, str) and _CODE.fullmatch(r) else ""
 
 
 def _call(port: int, method: str, path: str, body: bytes | None = None,
@@ -403,7 +416,7 @@ def look(port: int, group: str, lead_agent: str, limit: float | None = None) -> 
         refusal = _said(data)
         if refusal.get(REASON) == GROUP_NOT_CARRIED:
             return Reply(code, f"the group {_shown(group)}{_carried(refusal)}", found="no group")
-        return _why_not(port, group, code, _words(refusal) or problem, limit)
+        return _why_not(port, group, code, _words(refusal) or problem, limit, _reason(refusal))
     about = said.get("group")
     if not _whole(said.get("proto")) or said["proto"] < PROTO or not isinstance(about, dict):
         return Reply(code, found="too old")
@@ -425,7 +438,8 @@ def look(port: int, group: str, lead_agent: str, limit: float | None = None) -> 
     return Reply(code, f"no key for {lead_agent} in the group {group}", found="no key")
 
 
-def _why_not(port: int, group: str, code: int, problem: str, limit: float | None = None) -> Reply:
+def _why_not(port: int, group: str, code: int, problem: str, limit: float | None = None,
+             reason: str = "") -> Reply:
     """Why a grange that gave no reason would not show what it holds. A 1.2.0 grange that does
     not carry the group says so with a reason (look() has dealt with that); one from before
     the reasons answers 404 for it, but so does one from before the route, and one from before
@@ -441,7 +455,7 @@ def _why_not(port: int, group: str, code: int, problem: str, limit: float | None
         named = (f" (it carries {_shown(carried)})"
                  if isinstance(carried, str) and carried != group else "")
         return Reply(code, f"the group {_shown(group)}{named}", found="no group")
-    return Reply(code, problem)
+    return Reply(code, problem, reason=reason)
 
 
 def _shown(name: str) -> str:
@@ -468,17 +482,21 @@ def _no_superuser_key(group: str) -> str:
 
 class Lead:
     """The lead agent agent-farm speaks as: its group, its id and its key, and what the grange
-    has said of them. It belongs to the push's worker thread, and one push is out at a time
-    (Reporter), so no two threads use it at once."""
+    has said of them. One push is out at a time (Reporter), on its worker thread; the statement
+    on the way out, when agent-farm quits, is signed on the thread that draws, and a push may
+    be out just then. So a serial is chosen and signed under `_lock`, as one step, and once
+    the last statement is signed (`left`) nothing else is: see put_statement()."""
 
     def __init__(self, group: str, lead_agent: str, key: grange_key.Key) -> None:
         self.group, self.lead_agent, self.key = group, lead_agent, key
         self.key_serial: int | None = None      # of the key's entry, once the grange has been asked
         self.last_serial = 0                    # the statement serial last signed
+        self.left = False                       # the statement on the way out is signed: no other is
+        self._lock = threading.Lock()
 
 
 def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = LIFETIME_S,
-                  limit: float | None = None) -> Reply:
+                  limit: float | None = None, last: bool = False) -> Reply:
     """Sign the list as the lead agent's statement, to stand for `stands_s` seconds, and put
     it to the grange on this computer; say how it went. Never raises: every way it can go
     wrong is an answer, and the next push goes on schedule.
@@ -495,26 +513,37 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
     so that they never reach the status line: a grange that has taken a later statement says
     which, and the next is signed past it; and one that names another key serial, or no key,
     or a signature that does not check, is asked again what it holds, which either gives the
-    serial to sign with or says the key file is not the grange's key."""
-    taken = 0
+    serial to sign with or says the key file is not the grange's key.
+
+    `last` marks the statement on the way out, when agent-farm quits. It is signed on the
+    thread that draws, perhaps while a push is out on its worker, and nothing is signed as
+    this lead agent after it. Otherwise a push the grange takes second, and so refuses as
+    not newer, would be signed again past the last statement, and the sessions it lists would
+    be back on the boards for as long as it stands. Such a push is answered with LEFT."""
+    taken, key_serial = 0, lead.key_serial      # the serial is this call's own: the other thread may forget it
     for last_try in (False, True):
-        if lead.key_serial is None:
+        if key_serial is None:
             held = look(port, lead.group, lead.lead_agent, limit)
             if isinstance(held, Reply):
                 return held
             if held.public_key != lead.key.public:
                 return Reply(200, f"another key for {lead.lead_agent} in the group {lead.group} "
                                   f"(key serial {held.key_serial})", found="other key")
-            lead.key_serial, taken = held.key_serial, max(taken, held.statement_serial)
-        now = int(time.time() * 1000)
-        serial = max(now, lead.last_serial + 1, taken + 1)
-        try:
-            body = grange_key.statement(lead.key, lead.group, lead.lead_agent, lead.key_serial, serial,
-                                        now + int(stands_s * 1000), agents)
-        except ValueError:
-            lead.key_serial = None
-            return Reply(None, "a serial or a time past what a grange takes")
-        lead.last_serial = serial
+            key_serial = lead.key_serial = held.key_serial
+            taken = max(taken, held.statement_serial)
+        with lead._lock:                        # one step, so that the last statement's serial is the highest
+            if lead.left and not last:
+                return Reply(None, LEFT)
+            lead.left = lead.left or last
+            now = int(time.time() * 1000)
+            serial = max(now, lead.last_serial + 1, taken + 1)
+            try:
+                body = grange_key.statement(lead.key, lead.group, lead.lead_agent, key_serial, serial,
+                                            now + int(stands_s * 1000), agents)
+            except ValueError:
+                lead.key_serial = None
+                return Reply(None, "a serial or a time past what a grange takes")
+            lead.last_serial = serial
         code, data, problem = _call(port, "PUT", "/v1/statement", body, limit=limit)
         if code is None or code == 204:
             return Reply(code, problem if code is None else "")
@@ -522,12 +551,14 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
             return Reply(code, found="too old")
         said = _said(data)
         reason, again = said.get(REASON), False
-        if reason == NOT_NEWER and said.get("key_serial_taken") == lead.key_serial \
+        if reason == NOT_NEWER and said.get("key_serial_taken") == key_serial \
                 and _whole(said.get("statement_serial_taken")):
-            taken = said["statement_serial_taken"]      # sign past it
-            lead.last_serial, again = max(lead.last_serial, taken), True
+            taken, again = said["statement_serial_taken"], True     # sign past it
+            with lead._lock:
+                lead.last_serial = max(lead.last_serial, taken)
         elif reason in ABOUT_THE_KEY or reason == NOT_NEWER:
-            lead.key_serial, again = None, True         # ask what it holds, and sign by that
+            key_serial = lead.key_serial = None         # ask what it holds, and sign by that
+            again = True
         elif reason not in SETTLED and code in (403, 409):
             lead.key_serial = None                      # no reason given, or one not known here: the
         if last_try or not again:                       # next push asks first
@@ -547,7 +578,7 @@ def _refused(lead: Lead, code: int, said: dict, words: str, signed_at: int) -> R
         return Reply(code, f"no key for {lead.lead_agent} in the group {lead.group}", found="no key")
     if reason in (EXPIRED, TOO_FAR_AHEAD):
         return Reply(code, _clocks(reason, said.get("grange_clock"), signed_at), found="clock")
-    return Reply(code, words)
+    return Reply(code, words, reason=_reason(said))
 
 
 def _clocks(reason: str, grange_clock: object, signed_at: int) -> str:
@@ -684,8 +715,11 @@ class Reporter:
                 log.info("no agent-grange on port %d; trying every %g s", port, RETRY_S)
             elif said:                      # these say which lead agent, so the log has its own words
                 log.warning("agent-grange on port %d %s", port, said)
-            else:
-                log.warning("agent-grange on port %d: %s %s", port, reply.code or "", reply.problem)
+            elif reply.kind == "refused":   # in the grange's words, which can say it too: only its code
+                log.warning("agent-grange on port %d refused the statement (%s, %s)", port, reply.code,
+                            reply.reason or "with no reason code")
+            else:                           # no answer: why not is in this program's words, or the system's
+                log.warning("agent-grange on port %d: %s", port, reply.problem)
         self.reply, self.reply_at = reply, now
         self.count, self.matched = self._out_counts     # the words describe this push, answered
 

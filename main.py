@@ -2070,6 +2070,11 @@ class SettingsScreen(Screen):
             self._say_passphrase(Text(words, style=RED))
 
     def on_input_blurred(self, event: Input.Blurred) -> None:
+        # The window going behind another takes the focus from the field as well, and Textual
+        # puts it back when the window is in front again. That is not leaving the field: what
+        # is typed so far may be half a login or half an id, and saving it would send as it.
+        if not self.app.app_focus or event.input.has_focus:
+            return
         if event.input.id == "grange-owner":
             self._commit_owner()
         elif event.input.id == "grange-lead":
@@ -2423,7 +2428,8 @@ class AgentFarm(App):
             return
         self._grange_gone = True
         try:
-            grange.put_statement(self.settings.grange_port, lead, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S)
+            grange.put_statement(self.settings.grange_port, lead, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S,
+                                 last=True)     # a push that is out just now is not signed again past it
         except Exception:
             log.exception("the last statement to agent-grange failed")
 
@@ -3105,7 +3111,9 @@ class AgentFarm(App):
         is on, and keep it when it opens the file. The settings panel hears how it went."""
         self._try_grange_passphrase(self._grange_wanted(), typed)
 
-    @work(thread=True, group="grange-key")
+    # Textual describes a worker by its arguments unless it is told what to say, and writes
+    # that to its developer log. These two are given the passphrase, the lead agent and the file.
+    @work(thread=True, group="grange-key", description="trying a passphrase on the agent-grange key file")
     def _try_grange_passphrase(self, wanted: tuple[str, str, str], typed: str) -> None:
         group, lead_agent, named = wanted
         here, kept = desktop.current(), ""
@@ -3142,7 +3150,7 @@ class AgentFarm(App):
         if isinstance(self.screen, SettingsScreen):
             self.screen.passphrase_tried(key is not None, words)
 
-    @work(thread=True, group="grange-key")
+    @work(thread=True, group="grange-key", description="opening the agent-grange key file")
     def open_grange_key(self, wanted: tuple[str, str, str], typed: str) -> None:
         group, lead_agent, named = wanted
         try:
@@ -3159,6 +3167,12 @@ class AgentFarm(App):
         self._grange_key_busy = False
         if wanted != self._grange_wanted():            # the settings moved on; the next tick opens theirs
             return
+        if self.grange_lead is not None and (key is None or key.public == self.grange_lead.key.public):
+            # This began with no key open, so one is open because a passphrase typed in Settings
+            # opened the file since (_grange_passphrase_tried), while this waited on the store,
+            # which can be as long as its prompt is left unanswered. What it found is from
+            # before that: the key stays open, and what the grange has said of it is kept.
+            return
         before = self.grange_key_problem.kind if self.grange_key_problem else None
         if key is not None:
             # Neither line names the lead agent or the file: either can hold a person's name.
@@ -3173,6 +3187,8 @@ class AgentFarm(App):
 
     def _grange_tick(self) -> None:
         """Push to agent-grange when one is due (grange.Reporter says when); with every snapshot."""
+        if self._grange_gone:               # quitting: the statement on the way out is the last
+            return
         s, owner, now = self.settings, self.grange_owner(), time.time()
         on = bool(s.grange_report and owner and s.grange_lead_agent)
         if on and not self._grange_on and self.grange_lead is None:
@@ -3213,6 +3229,8 @@ class AgentFarm(App):
         self._on_ui(self._grange_done, reply, port, on)
 
     def _grange_done(self, reply: grange.Reply, port: int, on: bool) -> None:
+        if self._grange_gone:               # the answer to a push the statement on the way out overtook:
+            return                          # nothing is reporting now, so it is no mark in the band
         now = time.time()
         self.grange.done(reply, now, port)
         # The empty list that turning off sends is not reporting, nor is an answer that comes

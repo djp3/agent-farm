@@ -70,6 +70,12 @@ the app does not restart the monitor you are looking at. It restarts the child o
 to `supervisor.py` itself need a manual restart. The child's stderr is deliberately not
 captured, because Textual draws on stderr; crashes are logged by `main.py` and exit 1.
 
+Textual has a developer log of its own, off unless `TEXTUAL_LOG` names a file or `textual
+console` is attached. It records every key pressed and every field's value as it is typed and
+submitted, which agent-farm's log never does. So with it on, type no real passphrase for a key
+file: use a throwaway key. The two workers that are given the passphrase have a fixed
+description, since Textual would otherwise describe them by their arguments in that log.
+
 The tests in `tests/` are plain pytest; the ones that drive the UI use Textual's
 `run_test` with a pinned snapshot (see `tests/test_focus_async.py` for the pattern).
 

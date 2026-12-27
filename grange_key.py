@@ -14,7 +14,8 @@ seed and the long key made from it, side by side; the cryptography library, whic
 signing, loads a key file only when it holds the seed alone. So the file is opened here:
 the wrapper is PBES2 (a key from the passphrase by PBKDF2, then AES in CBC mode), and inside
 it the seed is taken from whichever of the forms holds one. A file wrapped some other way is
-handed to the library, which reads the seed-only form under any wrapper it knows.
+refused, never handed to the library to try: make new-key writes no other, and the library
+does whatever work such a file asks of it (_other_wrapper()).
 
 Signatures are ML-DSA-44 as FIPS 204 gives it: over the text itself, with an empty context
 string. Two signatures of one text differ, so a test checks one rather than comparing it.
@@ -31,7 +32,6 @@ import json
 import re
 from pathlib import Path
 
-from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import mldsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -73,10 +73,6 @@ class KeyProblem(Exception):
         self.kind = kind
 
 
-class _Unknown(Exception):
-    """The file is wrapped in a way this code doesn't open; the library may."""
-
-
 class Key:
     """A lead agent's private key, held while agent-farm runs. `public` is its other half as
     a grange writes one: ml-dsa-44: and the key's 1312 bytes in base64."""
@@ -94,9 +90,13 @@ class Key:
 
 def key_file(group: str, lead_agent: str, named: str = "") -> Path:
     """Where the lead agent's key file is looked for: the file the settings name, else where
-    make new-key leaves one, ~/agent-grange-keys/<group>/<id>/<id>-private.pem."""
+    make new-key leaves one, ~/agent-grange-keys/<group>/<id>/<id>-private.pem. Never raises:
+    this is asked each time the status is drawn."""
     if named:
-        return Path(named).expanduser()
+        try:
+            return Path(named).expanduser()
+        except RuntimeError:            # ~name, for a user this computer does not have: as it is
+            return Path(named)          # written, where no file is, and the status shows the name
     return Path.home() / KEYS_DIR / group / lead_agent / f"{lead_agent}-private.pem"
 
 
@@ -134,8 +134,6 @@ def read(pem: bytes, passphrase: str = "") -> Key:
         raise KeyProblem("locked", "it needs its passphrase")
     try:
         plain = _unwrap(der, passphrase.encode("utf-8"))
-    except _Unknown:
-        return _by_library(block[0], passphrase)
     except ValueError:
         raise KeyProblem("not a key", "it does not hold a private key") from None
     try:
@@ -184,18 +182,19 @@ def _fields(der: bytes, *tags: int) -> list[bytes]:
 
 def _unwrap(der: bytes, passphrase: bytes) -> bytes:
     """What an EncryptedPrivateKeyInfo holds, decrypted: PBES2 with PBKDF2 and AES-CBC, the
-    wrapper openssl writes. _Unknown for any other wrapper. ValueError when the file is not
-    such a structure, or when what comes out is not padded as an encrypted key is, which is
-    what a wrong passphrase gives nearly every time."""
+    wrapper openssl writes. KeyProblem for any other wrapper (_other_wrapper()), for one that
+    asks for more rounds than ROUNDS_MAX, and when what comes out is not padded as an
+    encrypted key is, which is what a wrong passphrase gives nearly every time. ValueError
+    when the file is not such a structure."""
     how, data = _fields(_one(der, _SEQUENCE), _SEQUENCE, _OCTETS)
     scheme, params = _fields(how, _OID, _SEQUENCE)
     if scheme != _PBES2:
-        raise _Unknown
+        raise _other_wrapper()
     kdf, enc = _fields(params, _SEQUENCE, _SEQUENCE)
     kdf_oid, kdf_params = _fields(kdf, _OID, _SEQUENCE)
     enc_oid, iv = _fields(enc, _OID, _OCTETS)
     if kdf_oid != _PBKDF2 or enc_oid not in _AES_CBC:
-        raise _Unknown
+        raise _other_wrapper()
     salt, rounds = _fields(kdf_params, _OCTETS, _INTEGER)
     digest = "sha1"                                     # PBKDF2's own default
     for tag, value in _items(kdf_params)[2:]:
@@ -203,8 +202,8 @@ def _unwrap(der: bytes, passphrase: bytes) -> bytes:
             digest = _HMACS.get(_fields(value, _OID)[0], "")
     rounds = int.from_bytes(rounds, "big")
     if not digest:
-        raise _Unknown
-    if not 1 <= rounds <= ROUNDS_MAX:                   # never handed on: the library would do the work
+        raise _other_wrapper()
+    if not 1 <= rounds <= ROUNDS_MAX:                   # the file names the count: this is the limit on it
         raise KeyProblem("not a key", "it asks for more work to open than a key file does")
     if len(iv) != 16 or not data or len(data) % 16:
         raise ValueError("der")
@@ -250,17 +249,14 @@ def _key(der: bytes) -> Key:
     return Key(private)
 
 
-def _by_library(pem: bytes, passphrase: str) -> Key:
-    """A file under a wrapper this code doesn't open, read by the library. It can't tell a
-    wrong passphrase from a key it doesn't know, so its refusal says both."""
-    try:
-        private = serialization.load_pem_private_key(pem, passphrase.encode("utf-8"))
-    except Exception:
-        raise KeyProblem("wrong passphrase", "that is not its passphrase, or it is a kind of "
-                                             "key file agent-farm cannot open") from None
-    if not isinstance(private, mldsa.MLDSA44PrivateKey):
-        raise KeyProblem("not a key", "it is not an ML-DSA-44 key")
-    return Key(private)
+def _other_wrapper() -> KeyProblem:
+    """A file locked some other way than the one _unwrap() opens: another scheme, another way
+    from passphrase to key, another cipher. It is refused here and now. The cryptography
+    library can open some of them, but only for a key written as its seed alone, which
+    openssl does not write; and it does whatever work the file asks for, with no limit of
+    ours: minutes for the most rounds it takes, and for more than 2**31 - 1 it stops with an
+    error that is no Exception, which nothing here catches."""
+    return KeyProblem("not a key", "it is locked in another way than make new-key's, the one agent-farm opens")
 
 
 # ---- what is signed ---------------------------------------------------------------

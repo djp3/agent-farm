@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import mldsa
+from textual import events
 
 import desktop
 import grange
@@ -188,10 +189,12 @@ class Grange:
     agent-grange 1.2.0 does, and keeping what it was asked. It carries one group and
     remembers one key entry, for mira-barn; `taken` is the digest's pair for that lead agent.
     `code` and `body` answer each PUT, or `puts` does, one answer a PUT, the last repeating.
-    `view` and `mesh`, when given, are (code, body) for the two GETs whatever is asked."""
+    `view` and `mesh`, when given, are (code, body) for the two GETs whatever is asked.
+    `hold`, when given, is called with each PUT's statement before it is answered, and may
+    wait: the PUTs are answered in the order it lets them go."""
 
     def __init__(self, code=204, body=b"", headers=(), *, group="default", proto=3, key_serial=1,
-                 public=None, taken=None, entries=None, puts=None, view=None, mesh=None):
+                 public=None, taken=None, entries=None, puts=None, view=None, mesh=None, hold=None):
         self.got, self.asked = [], []
         public = KEY.public if public is None else public
         if entries is None:
@@ -235,7 +238,10 @@ class Grange:
 
             def do_PUT(self):
                 n = int(self.headers.get("Content-Length", 0))
-                outer.got.append((self.command, self.path, dict(self.headers), self.rfile.read(n)))
+                body = self.rfile.read(n)
+                outer.got.append((self.command, self.path, dict(self.headers), body))
+                if hold is not None:
+                    hold(json.loads(body))
                 self.answer(*(puts.pop(0) if len(puts) > 1 else puts[0]), headers)
 
             def log_message(self, *args):
@@ -464,7 +470,8 @@ def test_a_statement_still_not_newer_the_second_time_is_a_refusal_in_the_grange_
     who = lead()
     who.key_serial = 1
     reply = REAL_PUT(g.port, who, AGENTS)
-    assert reply == grange.Reply(409, "the newest this grange has taken has 1 and more") and reply.kind == "refused"
+    assert reply == grange.Reply(409, "the newest this grange has taken has 1 and more", reason="not_newer")
+    assert reply.kind == "refused"
     assert len(g.got) == 2 and who.last_serial > ahead   # tried twice, no more, and the next is past it
 
 
@@ -507,7 +514,8 @@ def test_a_signature_refused_though_the_grange_holds_this_key_is_shown_in_its_wo
     g = server(403, refusal("signature_invalid", "the signature does not check against the key of mira-barn"))
     who = lead()
     reply = REAL_PUT(g.port, who, AGENTS)
-    assert reply == grange.Reply(403, "the signature does not check against the key of mira-barn")
+    assert reply == grange.Reply(403, "the signature does not check against the key of mira-barn",
+                                 reason="signature_invalid")
     assert len(g.got) == 2 and len(g.asked) == 2 and who.key_serial is None
 
 
@@ -577,12 +585,12 @@ def test_a_reason_not_known_here_is_shown_by_its_words(server):
     g = server(409, refusal("quota_of_the_moon", "the moon is full"))
     who = lead()
     reply = REAL_PUT(g.port, who, AGENTS)
-    assert reply == grange.Reply(409, "the moon is full") and reply.kind == "refused"
+    assert reply == grange.Reply(409, "the moon is full", reason="quota_of_the_moon") and reply.kind == "refused"
     assert len(g.got) == 1 and who.key_serial is None    # and the next push asks what the grange holds
     for code, reason in ((400, "malformed"), (413, "body_too_large")):
         g = server(code, refusal(reason, "as the grange worded it"))
         who = lead()
-        assert REAL_PUT(g.port, who, AGENTS) == grange.Reply(code, "as the grange worded it")
+        assert REAL_PUT(g.port, who, AGENTS) == grange.Reply(code, "as the grange worded it", reason=reason)
         assert who.key_serial == 1                       # nothing about the key was refused
 
 
@@ -612,6 +620,64 @@ def test_on_the_way_out_asking_the_grange_again_gets_only_the_time_it_is_given_t
         reply = REAL_PUT(s.getsockname()[1], who, [], grange.FAREWELL_S, 0.2)
         took = time.monotonic() - began
     assert reply.kind == "no answer" and "0.2" in reply.problem and took < 1.0
+
+
+def test_after_the_statement_on_the_way_out_nothing_is_signed_as_that_lead_agent(server):
+    g = server()
+    who = lead()
+    assert REAL_PUT(g.port, who, AGENTS).kind == "accepted"
+    assert REAL_PUT(g.port, who, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S, last=True).kind == "accepted"
+    reply = REAL_PUT(g.port, who, AGENTS)
+    assert reply == grange.Reply(None, grange.LEFT) and reply.kind == "no answer"
+    assert len(g.got) == 2 and g.said()["signed"]["agents"] == []       # the empty one stands
+    # The last statement may be signed again, for a grange that has taken a later one.
+    late = server(puts=[(409, refusal("not_newer", key_serial_taken=1, statement_serial_taken=who.last_serial + 5)),
+                        (204, b"")])
+    assert REAL_PUT(late.port, who, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S, last=True).kind == "accepted"
+    assert late.said()["signed"]["statement_serial"] == who.last_serial > late.said(0)["signed"]["statement_serial"]
+
+
+def test_a_push_the_statement_on_the_way_out_overtakes_is_not_signed_again_past_it(server):
+    """agent-farm quits while a push is out, and the grange takes the empty statement first.
+    It refuses the push as not newer and says which serial it took; at any other time the
+    push is signed again past that one, at once. Here that would put the sessions back on
+    the boards for five minutes after agent-farm quit."""
+    arrived, gone = threading.Event(), threading.Event()
+
+    def hold(said):
+        if said["signed"]["agents"]:                     # the push: kept until the last statement is taken
+            arrived.set()
+            gone.wait(5)
+
+    ahead = int(time.time() * 1000) + 10**6
+    g = server(puts=[(204, b""), (409, refusal("not_newer", key_serial_taken=1, statement_serial_taken=ahead))],
+               hold=hold)
+    who, replies = lead(), []
+    who.key_serial = 1
+    out = threading.Thread(target=lambda: replies.append(REAL_PUT(g.port, who, AGENTS)))
+    out.start()
+    assert arrived.wait(5)
+    assert REAL_PUT(g.port, who, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S, last=True).kind == "accepted"
+    gone.set()
+    out.join(5)
+    assert [json.loads(put[3])["signed"]["agents"] for put in g.got] == [AGENTS, []]    # and no third
+    assert g.said(1)["signed"]["statement_serial"] > g.said(0)["signed"]["statement_serial"]
+    assert replies == [grange.Reply(None, grange.LEFT)]
+
+
+def test_two_threads_signing_as_one_lead_agent_never_sign_the_same_serial(server, monkeypatch):
+    """The push's worker and the thread that draws, at the same millisecond."""
+    monkeypatch.setattr(grange.time, "time", lambda: T)
+    g = server()
+    who = lead()
+    who.key_serial = 1
+    threads = [threading.Thread(target=lambda: [REAL_PUT(g.port, who, AGENTS) for _ in range(8)]) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    serials = sorted(json.loads(put[3])["signed"]["statement_serial"] for put in g.got)
+    assert serials == list(range(int(T * 1000), int(T * 1000) + 32))
 
 
 def _free_port():
@@ -818,7 +884,10 @@ def test_the_log_notes_each_change_of_answer_once_and_never_a_session_or_who_sig
         grange.Reply(200, "another key for mira-barn in the group default (key serial 2)", found="other key"),
         grange.Reply(404, "the group 'staging' (it carries 'default')", found="no group"),
         grange.Reply(404, found="too old"), grange.Reply(503),
-        grange.Reply(409, "refuses the list as already expired: its clock is 12 min ahead", found="clock")]
+        grange.Reply(409, "refuses the list as already expired: its clock is 12 min ahead", found="clock"),
+        grange.Reply(403, "the signature does not check against the key of mira-barn", reason="signature_invalid"),
+        grange.Reply(None, "no answer in 3 s"),
+        grange.Reply(409, "mira-barn may not speak for the group staging")]
     with caplog.at_level(logging.INFO, logger="agent_farm.grange"):
         for t, reply in enumerate(replies):
             r.next_push([{"github_account": "octo-cat", "agent_name": secret, "state": "busy"}], T + t * 300)
@@ -834,8 +903,38 @@ def test_the_log_notes_each_change_of_answer_once_and_never_a_session_or_who_sig
                         "until make update",
                         "agent-grange on port 7788 is out of date (503) until make update",
                         "agent-grange on port 7788 refuses the statement for its time: its clock and this "
-                        "computer's differ"]
+                        "computer's differ",
+                        "agent-grange on port 7788 refused the statement (403, signature_invalid)",
+                        "agent-grange on port 7788: no answer in 3 s",
+                        "agent-grange on port 7788 refused the statement (409, with no reason code)"]
     assert not any(secret in m or "octo-cat" in m or "mira-barn" in m or "staging" in m for m in messages)
+
+
+@pytest.mark.parametrize("reason,logged", [
+    ("signature_invalid", "signature_invalid"), ("quota_of_the_moon", "quota_of_the_moon"),
+    ("mira-barn", "with no reason code"), ("the key of mira-barn", "with no reason code"),
+    ("Mira", "with no reason code"), ("", "with no reason code"), (None, "with no reason code"),
+])
+def test_the_log_has_the_code_of_a_refusal_and_never_the_grange_s_words(server, caplog, reason, logged):
+    """A grange's words for a refusal say which lead agent. They are for the status line; the
+    log has the status and the code, and a code that is not shaped like one is not written."""
+    g = server(403, refusal(reason, "the signature does not check against the key of mira-barn"))
+    reply = REAL_PUT(g.port, lead(), AGENTS)
+    assert reply.kind == "refused" and "mira-barn" in reply.problem
+    r = grange.Reporter()
+    r.next_push(AGENTS, T)
+    with caplog.at_level(logging.INFO, logger="agent_farm.grange"):
+        r.done(reply, T, g.port)
+    assert [rec.getMessage() for rec in caplog.records] == [
+        f"agent-grange on port {g.port} refused the statement (403, {logged})"]
+    assert "the key of mira-barn" in r.words(True, "", g.port, T)       # the status line still says why
+
+
+def test_a_view_refused_in_the_grange_s_words_carries_its_code_too(server):
+    g = server(view=(409, refusal("view_not_given", "nothing of mira-barn is shown")))
+    assert REAL_PUT(g.port, lead(), AGENTS) == grange.Reply(409, "nothing of mira-barn is shown",
+                                                            reason="view_not_given")
+    assert g.got == []
 
 
 # ---- the key file and its passphrase ---------------------------------------------------
@@ -1170,6 +1269,42 @@ def test_a_key_file_that_needs_its_passphrase_waits_for_it_and_then_signs(tmp_pa
     _run(app, steps)
 
 
+def test_a_passphrase_that_opened_the_key_is_not_undone_by_a_later_answer_from_the_store(
+        tmp_path, monkeypatch, grange_pushes, grange_test_key):
+    """Opening the key with the passphrase the store keeps can wait on the store: a locked
+    keyring asks to be unlocked. A passphrase typed meanwhile opens the key, and the store's
+    answer, when it comes, is from before that."""
+    asked, answered = threading.Event(), threading.Event()
+
+    def open_key(path, typed="", kept=None):
+        if typed == "hay":
+            return grange_test_key, None
+        asked.set()
+        answered.wait(5)                                 # the store, with its prompt up
+        return None, grange_key.KeyProblem("locked", "it needs its passphrase")
+
+    monkeypatch.setattr(grange, "open_key", open_key)
+    _store(monkeypatch)
+    app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+
+    async def steps(app, pilot):
+        assert asked.wait(5) and grange_pushes == [] and app._grange_key_busy
+        app.try_grange_passphrase("hay")
+        await pilot.pause(0.5)
+        assert grange_pushes == [(grange.DEFAULT_PORT, EXPECTED)]
+        who = app.grange_lead
+        answered.set()                                   # the prompt is dismissed: the store keeps none
+        await pilot.pause(1.5)
+        assert not app._grange_key_busy
+        assert app.grange_lead is who and app.grange_key_problem is None
+        assert "2 sessions signed and sent" in app.grange_words()
+        # The same key from the store changes nothing either: the serials signed so far are kept.
+        app._grange_key_opened(app._grange_wanted(), grange_test_key, None)
+        assert app.grange_lead is who and len(grange_pushes) == 1
+
+    _run(app, steps)
+
+
 def test_a_key_file_that_is_not_there_is_looked_for_again_and_found(tmp_path, monkeypatch, grange_pushes,
                                                                     grange_test_key):
     monkeypatch.setattr(grange, "RETRY_S", 0.5)
@@ -1192,6 +1327,26 @@ def test_a_key_file_that_is_not_there_is_looked_for_again_and_found(tmp_path, mo
         await pilot.pause(2.5)
         assert grange_pushes[0] == (grange.DEFAULT_PORT, EXPECTED)
         assert set(opened) == {Path("/keys/barn-private.pem")} and len(opened) >= 2
+
+    _run(app, steps)
+
+
+def test_a_key_file_named_in_the_home_of_a_user_this_computer_does_not_have_reads_as_missing(
+        tmp_path, monkeypatch, grange_pushes):
+    """~keys/barn.pem in the settings file, typed for ~/keys/barn.pem. The file's place is
+    asked for on the thread that draws, each time the status is drawn."""
+    monkeypatch.setattr(grange, "open_key", REAL_OPEN)       # the file is looked for, and none is there
+    app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat",
+                  grange_key_file="~keys-nobody-here/barn.pem")
+
+    async def steps(app, pilot):
+        await pilot.pause(1.2)
+        assert grange_pushes == []
+        assert "there is no key file at ~keys-nobody-here/barn.pem" in _tooltip(app)
+        await pilot.press("s")                           # the settings panel says the same
+        await pilot.pause(0.2)
+        assert "there is no key file at ~keys-nobody-here/barn.pem" in _status(app)
+        await pilot.press("escape")
 
     _run(app, steps)
 
@@ -1222,6 +1377,30 @@ def test_quitting_takes_the_sessions_off_the_boards_and_waits_on_the_grange_only
     assert grange_pushes == [(grange.DEFAULT_PORT, EXPECTED), (grange.DEFAULT_PORT, [])]
     assert grange_pushes.stands[-1] == grange.FAREWELL_S and grange_pushes.limits[-1] == grange.QUIT_LIMIT_S
     assert grange.QUIT_LIMIT_S <= 1.0 and grange_pushes.leads[1] is grange_pushes.leads[0]
+    assert grange_pushes.lasts == [False, True]          # nothing is signed as that lead agent after it
+
+
+def test_after_the_statement_on_the_way_out_the_app_pushes_nothing_and_marks_no_answer(tmp_path, monkeypatch,
+                                                                                    grange_pushes):
+    """On the way out the app still runs for a moment: a snapshot comes, and the push that was
+    out is answered. Neither is reporting any more."""
+    app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+
+    async def steps(app, pilot):
+        assert grange_pushes == [(grange.DEFAULT_PORT, EXPECTED)]
+        app._grange_goodbye()
+        assert grange_pushes[-1] == (grange.DEFAULT_PORT, []) and grange_pushes.lasts == [False, True]
+        spans = [list(span) for span in app.grange_history.spans]
+        app.collector.snapshot = lambda: _instances() + [Instance(pid=104, session_id="s4", name="proj-3 new",
+                                                                  status="busy")]
+        await pilot.pause(2.2)                           # two snapshots with another list
+        app._grange_done(grange.Reply(None, grange.LEFT), grange.DEFAULT_PORT, True)
+        app._grange_done(grange.Reply(409, "words"), grange.DEFAULT_PORT, True)
+        assert len(grange_pushes) == 2 and app.grange.reply.kind == "accepted"
+        assert [list(span) for span in app.grange_history.spans] == spans
+
+    _run(app, steps)
+    assert len(grange_pushes) == 2                       # and quitting sends no second one
 
 
 def test_quitting_sends_nothing_when_nothing_of_ours_stands(tmp_path, monkeypatch, grange_pushes):
@@ -1236,7 +1415,7 @@ def test_quitting_sends_nothing_when_nothing_of_ours_stands(tmp_path, monkeypatc
         assert grange_pushes == []
     tried = []
 
-    def down(port, who, agents, stands_s=grange.LIFETIME_S, limit=None):
+    def down(port, who, agents, stands_s=grange.LIFETIME_S, limit=None, last=False):
         tried.append(agents)
         return grange.Reply(None, "not running")
 
@@ -1327,6 +1506,39 @@ def test_the_lead_agent_id_is_typed_in_the_panel_and_one_that_is_no_id_is_not_sa
         await pilot.pause(2.5)
         assert app.settings.grange_lead_agent == "hay-loft"
         assert [who.lead_agent for who in grange_pushes.leads] == ["mira-barn", "mira-barn", "hay-loft"]
+        await pilot.press("escape")
+
+    _run(app, steps)
+
+
+@pytest.mark.parametrize("field,saved,typed", [("grange-lead", "grange_lead_agent", "hay-loft"),
+                                               ("grange-owner", "grange_owner", "hubot")])
+def test_the_window_going_behind_another_saves_nothing_half_typed(tmp_path, monkeypatch, grange_pushes,
+                                                                  field, saved, typed):
+    """Leaving a field saves it, and a window that loses the focus takes it from the field too.
+    Half an id would take the sessions off the boards and look for a key file under that name;
+    half a login would send them as someone else's."""
+    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.2)
+        box = app.screen.query_one("#" + field)
+        was = box.value
+        box.focus()
+        box.value = ""
+        await pilot.press(*typed[:3])                    # so far
+        app.post_message(events.AppBlur())               # another window comes to the front
+        await pilot.pause(1.5)
+        assert not box.has_focus and not app.app_focus
+        assert json.loads(p.read_text())[saved] == was and getattr(app.settings, saved) == was
+        assert len(grange_pushes) == 1 and "not saved" not in _status(app)
+        app.post_message(events.AppFocus())              # and this one again: the field has the focus back
+        await pilot.pause(0.3)
+        assert box.has_focus and box.value == typed[:3]
+        await pilot.press(*typed[3:], "tab")             # the rest, and leaving the field saves it
+        await pilot.pause(0.3)
+        assert json.loads(p.read_text())[saved] == typed
         await pilot.press("escape")
 
     _run(app, steps)
@@ -1447,6 +1659,37 @@ def test_a_passphrase_for_a_key_file_that_is_not_there_keeps_nothing_and_says_wh
         assert _status(app).startswith("Nothing was kept: there is no key file at /keys/barn-private.pem.")
         assert kept == []
         await pilot.press("escape")
+
+    _run(app, steps)
+
+
+def test_the_workers_given_the_passphrase_are_not_described_by_what_they_are_given(tmp_path, monkeypatch,
+                                                                                  grange_test_key):
+    """Textual describes a worker by its arguments unless it is told what to say, and writes
+    the description to its developer log (TEXTUAL_LOG, textual console)."""
+    answer = threading.Event()
+
+    def open_key(path, typed="", kept=None):
+        answer.wait(5)                                   # both stay at work while they are looked at
+        return (grange_test_key, None) if typed == "strawbale" else (None, grange_key.KeyProblem("locked", "x"))
+
+    monkeypatch.setattr(grange, "open_key", open_key)
+    _store(monkeypatch, name="")
+    app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat",
+                  grange_key_file="/keys/barn-private.pem")
+
+    async def steps(app, pilot):
+        app.try_grange_passphrase("strawbale")
+        await pilot.pause(0.2)
+        at_work = [w for w in app.workers if w.group == "grange-key"]
+        said = [(w.name, w.description, repr(w)) for w in at_work]
+        answer.set()
+        await pilot.pause(0.5)
+        assert sorted(name for name, _, _ in said) == ["_try_grange_passphrase", "open_grange_key"]
+        for _, description, shown in said:
+            for secret in ("strawbale", "mira-barn", "barn-private"):
+                assert secret not in description and secret not in shown
+        assert app.grange_lead is not None                # and the passphrase did open the key
 
     _run(app, steps)
 
