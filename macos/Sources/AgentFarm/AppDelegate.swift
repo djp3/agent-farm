@@ -262,6 +262,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Loca
         if let v = AppDelegate.version {
             env.append("AGENT_FARM_VERSION=\(v)")
         }
+        // Which grange to report to may be named for one run (settings.py). It is handed on as
+        // it came: the monitor takes it only if it is an address, a port, or both.
+        if let grange = ProcessInfo.processInfo.environment["AGENT_FARM_GRANGE"], !grange.isEmpty {
+            env.append("AGENT_FARM_GRANGE=\(grange)")
+        }
         return env
     }
 

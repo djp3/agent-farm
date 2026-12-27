@@ -1486,7 +1486,7 @@ def test_quitting_sends_nothing_when_nothing_of_ours_stands(tmp_path, monkeypatc
         assert grange_pushes == []
     tried = []
 
-    def down(port, who, agents, stands_s=grange.LIFETIME_S, limit=None, last=False):
+    def down(port, who, agents, stands_s=grange.LIFETIME_S, limit=None, last=False, host=grange.HOST):
         tried.append(agents)
         return grange.Reply(None, "not running")
 
