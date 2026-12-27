@@ -189,6 +189,8 @@ SECRET_SERVICE = "agent-farm"   # the Keychain items agent-farm keeps for itself
 # read as an option: a name begins with a letter or a digit, as on Linux.
 SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 SECRET_TIMEOUT_S = 30
+SECURITY_LINE_MOST = 4095       # characters of a line `security -i` takes, its line feed among them: what
+#                                 is past them it runs as another command (macOS 27.2)
 
 
 def read_secret(name: str) -> tuple[tuple[str, ...], str]:
@@ -222,7 +224,10 @@ def keep_secret(name: str, secret: str) -> str:
     """Put a secret in the Keychain under a name, in place of the one there; "" when done.
     It goes to `security` on its standard input, as the hex of its bytes, never as an argument:
     a command line can be read by any program on the Mac, and hex needs no quoting. The item is
-    made by `security`, so `security` reads it back without macOS asking."""
+    made by `security`, so `security` reads it back without macOS asking. A secret too long
+    for the one line `security` takes is refused before anything is run: cut in two, its first
+    part would be kept in place of the secret already there, and the rest would fail as a
+    command, so the failure would be said only after the old secret was gone."""
     if not SECRET_NAME.fullmatch(name):
         return "that is not a name a secret can be kept under"
     if not secret:
@@ -232,6 +237,8 @@ def keep_secret(name: str, secret: str) -> str:
     except UnicodeEncodeError:          # half of a character that takes two, by itself
         return "it holds a character that cannot be written"
     line = f"add-generic-password -U -s {SECRET_SERVICE} -a {name} -X {sent}\n"
+    if len(line) > SECURITY_LINE_MOST:
+        return "it is too long for the Keychain to keep"
     try:
         r = subprocess.run([SECURITY, "-i"], input=line, capture_output=True, text=True,
                            timeout=SECRET_TIMEOUT_S)
