@@ -392,6 +392,7 @@ SECRET_SERVICE = "agent-farm"   # the keyring items agent-farm keeps for itself
 # begins with a letter or a digit.
 SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 SECRET_TIMEOUT_S = 30           # the keyring may be asking the user to unlock it
+SECRET_BYTES_MOST = 8192        # what secret-tool reads of a secret: it keeps those, leaves the rest, and ends well
 
 
 def secret_tool() -> str:
@@ -436,7 +437,9 @@ def keep_secret(name: str, secret: str) -> str:
     secret-tool reads it from its standard input, so it is on no command line. It goes as the
     bytes of its UTF-8, never as text for Python to write in the locale's encoding: a locale
     that cannot write one of its characters would stop it, and one kept under one locale
-    would read back as other characters under another."""
+    would read back as other characters under another. One longer than the tool reads is
+    refused before the tool is run: its first part would be kept, in place of the secret
+    already there, and the tool would end well all the same."""
     tool = secret_tool()
     if not tool:
         return "secret-tool is not installed (the libsecret-tools package), so there is nowhere to keep it"
@@ -448,6 +451,8 @@ def keep_secret(name: str, secret: str) -> str:
         sent = secret.encode("utf-8")
     except UnicodeEncodeError:          # half of a character that takes two, by itself
         return "it holds a character that cannot be written"
+    if len(sent) > SECRET_BYTES_MOST:
+        return "it is too long for the keyring to keep"
     try:
         r = subprocess.run([tool, "store", "--label", f"{SECRET_SERVICE}: {name}",
                             "service", SECRET_SERVICE, "account", name],

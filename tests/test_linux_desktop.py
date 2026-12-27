@@ -678,6 +678,21 @@ def test_what_is_kept_is_what_is_read_back_through_a_stand_in_secret_tool(tmp_pa
     assert (tmp_path / "secret-tool.kept").read_bytes() == secret.encode("utf-8")
 
 
+def test_a_secret_longer_than_secret_tool_reads_is_refused_unrun(monkeypatch):
+    """secret-tool reads 8192 bytes of a secret, keeps those in place of the one there, and
+    ends with 0 (seen with libsecret-tools 0.21.7: 8193 bytes and 9000 each came back as
+    8192). So a longer one would be kept cut short and reported kept."""
+    calls = _secret_tool(monkeypatch)
+    assert REAL_KEEP_SECRET(NAME, "h" * 8192) == ""
+    [(_, kwargs)] = calls
+    assert len(kwargs["input"]) == 8192
+    assert REAL_KEEP_SECRET(NAME, "h" * 8193) == "it is too long for the keyring to keep"
+    assert REAL_KEEP_SECRET(NAME, "牧" * 2731) == "it is too long for the keyring to keep"     # 8193 bytes: bytes count
+    assert REAL_KEEP_SECRET(NAME, "牧" * 2730) == ""                                          # 8190
+    assert REAL_KEEP_SECRET(NAME, "牧" * 1024) == ""                                          # all the field takes
+    assert len(calls) == 3
+
+
 def test_a_keyring_that_cannot_be_asked_is_not_one_that_holds_no_secret(monkeypatch, caplog):
     """secret-tool ends with 1 both times. It says nothing when the keyring holds none, and
     says why when it could not ask: no session's bus to reach it by, an unlock turned away
