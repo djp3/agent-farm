@@ -1196,6 +1196,26 @@ def test_a_key_file_that_is_not_there_is_looked_for_again_and_found(tmp_path, mo
     _run(app, steps)
 
 
+def test_a_key_file_named_in_the_home_of_a_user_this_computer_does_not_have_reads_as_missing(
+        tmp_path, monkeypatch, grange_pushes):
+    """~keys/barn.pem in the settings file, typed for ~/keys/barn.pem. The file's place is
+    asked for on the thread that draws, each time the status is drawn."""
+    monkeypatch.setattr(grange, "open_key", REAL_OPEN)       # the file is looked for, and none is there
+    app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat",
+                  grange_key_file="~keys-nobody-here/barn.pem")
+
+    async def steps(app, pilot):
+        await pilot.pause(1.2)
+        assert grange_pushes == []
+        assert "there is no key file at ~keys-nobody-here/barn.pem" in _tooltip(app)
+        await pilot.press("s")                           # the settings panel says the same
+        await pilot.pause(0.2)
+        assert "there is no key file at ~keys-nobody-here/barn.pem" in _status(app)
+        await pilot.press("escape")
+
+    _run(app, steps)
+
+
 def test_turning_it_off_takes_the_sessions_back_with_an_empty_statement_that_soon_expires(tmp_path, monkeypatch,
                                                                                          grange_pushes):
     app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")

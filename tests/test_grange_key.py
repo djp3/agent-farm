@@ -292,6 +292,17 @@ def test_the_key_file_is_the_one_the_settings_name_else_where_make_new_key_leave
     assert grange_key.key_file("default", "mira-barn", "/keys/barn.pem") == Path("/keys/barn.pem")
 
 
+def test_a_key_file_named_in_the_home_of_a_user_this_computer_does_not_have_is_missing_not_an_error():
+    """~keys/barn.pem, typed for ~/keys/barn.pem: Path.expanduser raises for such a name."""
+    with pytest.raises(RuntimeError):
+        Path("~keys-nobody-here/barn.pem").expanduser()
+    path = grange_key.key_file("default", "mira-barn", "~keys-nobody-here/barn.pem")
+    assert path == Path("~keys-nobody-here/barn.pem")
+    with pytest.raises(KeyProblem) as e:
+        grange_key.load(path, PASSPHRASE)
+    assert e.value.kind == "missing"
+
+
 @pytest.mark.parametrize("name,good", [
     ("a", True), ("mira-barn", True), ("barn2", True), ("2", True), ("a" * 56, True),
     ("", False), ("a" * 57, False), ("-barn", False), ("barn-", False), ("Barn", False),

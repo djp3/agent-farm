@@ -94,9 +94,13 @@ class Key:
 
 def key_file(group: str, lead_agent: str, named: str = "") -> Path:
     """Where the lead agent's key file is looked for: the file the settings name, else where
-    make new-key leaves one, ~/agent-grange-keys/<group>/<id>/<id>-private.pem."""
+    make new-key leaves one, ~/agent-grange-keys/<group>/<id>/<id>-private.pem. Never raises:
+    this is asked each time the status is drawn."""
     if named:
-        return Path(named).expanduser()
+        try:
+            return Path(named).expanduser()
+        except RuntimeError:            # ~name, for a user this computer does not have: as it is
+            return Path(named)          # written, where no file is, and the status shows the name
     return Path.home() / KEYS_DIR / group / lead_agent / f"{lead_agent}-private.pem"
 
 
