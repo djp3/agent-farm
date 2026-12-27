@@ -23,11 +23,11 @@ state are the session's as the monitor shows them. report() picks the agents on 
 signs and sends it from a worker thread, after look() has asked the grange which key it
 remembers for the lead agent.
 
-Every call is signed, the two that only read as well as the put (_ask(); agent-grange's draft
-for 1.4.0, section 5.7): a grange whose port can be reached from other computers answers
-nothing that does not carry the signature of a key it can check. The key is the lead agent's
-own, the one its statements are signed with, so agent-farm holds no other. A grange of 1.2.0
-or 1.3.0 passes the signature over, and answers as it always did.
+Every call is signed, the two that only read as well as the put (_ask(); section 5.7 of
+agent-grange's requirements for 1.4.0): a grange whose port can be reached from other
+computers answers nothing that does not carry the signature of a key it can check. The key
+is the lead agent's own, the one its statements are signed with, so agent-farm holds no
+other. A grange of 1.2.0 or 1.3.0 passes the signature over, and answers as it always did.
 
 Python's re has no time limit, and some patterns backtrack catastrophically: (a+)+b on a
 long run of a's tries every way to split it. So every search here runs under a timer

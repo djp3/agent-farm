@@ -1,5 +1,5 @@
 """A grange of agent-grange 1.4.0 of our own, for the tests of what agent-farm sends one: it
-checks every call's signature as the draft of that release's requirements says a grange does
+checks every call's signature as that release's requirements say a grange does
 (section 5.7), from the text it builds itself out of the request as it arrived. Beside it,
 the key made for the tests and the lead agent it is the key of. Made-up names only."""
 import base64

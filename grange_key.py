@@ -19,8 +19,8 @@ does whatever work such a file asks of it (_other_wrapper()).
 
 Every call to a grange is signed as well, the ones that only read included (call_text() and
 call_headers()): a grange of 1.4.0 answers nothing else, since its port may be opened to
-other computers. That is agent-grange's draft for 1.4.0, section 5.7, which waits for
-approval; every name it proposes is in the constants below, so a change there is one here.
+other computers. That is section 5.7 of agent-grange's requirements for 1.4.0; every name
+it gives is in the constants below, so a change there is one here.
 
 Signatures are ML-DSA-44 as FIPS 204 gives it: over the text itself, with an empty context
 string. Two signatures of one text differ, so a test checks one rather than comparing it.
