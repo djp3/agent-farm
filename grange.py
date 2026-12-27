@@ -673,7 +673,10 @@ class Reporter:
     well before it expires, or RETRY_S after one it did not take, answered or not: a grange
     that is down is tried again on that schedule. That schedule holds however the list
     changes meanwhile: with sessions changing state every second, a grange that takes nothing
-    would otherwise be asked every second. All of it rides on the snapshots, so a
+    would otherwise be asked every second. But the first statement a grange does not take
+    after taking one does not start it: the one it took still stands there, with the list as
+    it was, so a list that changes is tried once more at once, and the schedule holds from
+    that try if it is not taken either. All of it rides on the snapshots, so a
     monitor that stops taking them stops signing, and its sessions leave the boards when the
     last statement expires. Turning reporting off sends one empty list, for the caller to
     give a short life, so the boards drop these sessions at once."""
@@ -684,6 +687,7 @@ class Reporter:
         self.out = False                    # a push is on its way
         self.reply: Reply | None = None     # the last answer, and when it came
         self.reply_at = 0.0
+        self.first_miss = False             # the last answer is the first miss since a statement was taken
         self.count = 0                      # agents in the last push answered
         self.matched = 0                    # sessions that matched for it (more past AGENTS_MAX)
         self._out_counts = (0, 0)           # the same for the push on its way, until its answer
@@ -705,10 +709,12 @@ class Reporter:
             if self.sent is None:           # just turned on: an answer from before says nothing now
                 self.reply = None
             wait = again_in(self.reply.kind) if self.reply is not None else RETRY_S
-            # A list that changed goes at once only to a grange that took the last one. One
-            # that did not is tried no sooner for it: nothing of the new list could stand
-            # there, and each try costs it an answer, often a look at what it holds as well.
-            held_off = self.reply is not None and self.reply.kind != "accepted"
+            # A list that changed goes at once to a grange that took the last one, and once to
+            # one that took the one before and not the last: what it took still stands there,
+            # with the list as it was, and one answer that did not come is no sign of more.
+            # A grange that has missed twice running, or has taken nothing, is tried no sooner
+            # for a change: each try costs it an answer, often a look at what it holds as well.
+            held_off = self.reply is not None and self.reply.kind != "accepted" and not self.first_miss
             if (key == self.sent or held_off) and 0 <= now - self.last_try < wait:    # below 0: the clock was set back
                 return None
             self.sent = key
@@ -731,6 +737,8 @@ class Reporter:
                             reply.reason or "with no reason code")
             else:                           # no answer: why not is in this program's words, or the system's
                 log.warning("agent-grange on port %d: %s", port, reply.problem)
+        took_the_last = self.reply is not None and self.reply.kind == "accepted"
+        self.first_miss = took_the_last and reply.kind != "accepted"
         self.reply, self.reply_at = reply, now
         self.count, self.matched = self._out_counts     # the words describe this push, answered
 

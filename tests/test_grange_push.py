@@ -811,6 +811,39 @@ def test_a_grange_with_no_key_for_the_lead_agent_is_asked_on_schedule_however_th
     assert len(g.asked) == 3 and g.got == []             # at 0, 20 and 40 s; it was once 60 times
 
 
+@pytest.mark.parametrize("miss", [grange.Reply(None, "no answer in 5 s"), grange.Reply(None, "not running"),
+                                  grange.Reply(409, "not newer"), grange.Reply(503)])
+def test_a_grange_that_took_a_statement_and_not_the_next_gets_a_changed_list_once_more_at_once(miss):
+    """The statement it took still stands there, with the list as it was. One answer that did
+    not come (a slow moment, a restart) must not keep a change from the boards for RETRY_S.
+    A second miss running puts it on the schedule."""
+    r = grange.Reporter()
+    lists = [[dict(A[0], state=state)] for state in ("busy", "waiting")]
+    assert r.next_push(lists[0], T) == lists[0]
+    r.done(grange.Reply(204), T, 7788)
+    again = T + grange.RESIGN_S
+    assert r.next_push(lists[0], again) == lists[0]      # signed again, and this one is not taken
+    r.done(miss, again + 5, 7788)
+    assert r.next_push(lists[0], again + 6) is None      # the same list waits for the schedule
+    assert r.next_push(lists[1], again + 7) == lists[1]  # a changed one goes at once, the once
+    r.done(miss, again + 8, 7788)
+    assert all(r.next_push(lists[t % 2], again + 7 + t) is None for t in range(1, int(grange.RETRY_S)))
+    assert r.next_push(lists[0], again + 7 + grange.RETRY_S) == lists[0]
+
+
+def test_one_statement_not_taken_costs_the_boards_a_second_and_a_grange_gone_for_good_one_more_try(server):
+    def minute(g):                                       # a minute of snapshots, a change in each
+        r, who = grange.Reporter(), lead()
+        for t in range(60):
+            push = r.next_push([dict(AGENTS[0], state="busy" if t % 2 else "waiting")], T + t)
+            if push is not None:
+                r.done(REAL_PUT(g.port, who, push), T + t, g.port)
+        return len(g.got)
+
+    assert minute(server(puts=[(204, b""), (503, b""), (204, b"")])) == 60   # the second not taken: none is late
+    assert minute(server(puts=[(204, b""), (503, b"")])) == 5                # at 0, 1 and 2 s, then at 22 and 42 s
+
+
 def test_turning_reporting_on_again_tries_at_once_whatever_the_last_answer_was():
     r = grange.Reporter()
     assert r.next_push(A, T) == A
