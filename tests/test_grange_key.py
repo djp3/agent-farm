@@ -207,40 +207,61 @@ def test_any_change_where_the_seed_lies_is_refused():
         assert problem(pem, PASSPHRASE).kind in ("not a key", "wrong passphrase"), i
 
 
-def test_a_file_that_asks_for_absurd_work_is_refused_without_doing_it(monkeypatch):
-    """PBKDF2's round count is the file's to name. One past ROUNDS_MAX is not worked on, here
-    or by the library."""
-    body = base64.b64decode(b"".join(PEM.splitlines()[1:-1]))
-    rounds = der(0x02, (2048).to_bytes(2, "big"))
-    assert body.count(rounds) == 1
-    huge = body.replace(rounds, der(0x02, (grange_key.ROUNDS_MAX + 1).to_bytes(4, "big")))
-    grow = len(huge) - len(body)
+BODY = base64.b64decode(b"".join(PEM.splitlines()[1:-1]))
 
-    def longer(at: int, b: bytes) -> bytes:             # the lengths that enclose the round count
-        return b[:at] + bytes([b[at] + grow]) + b[at + 1:]
-    for at in (5, 18, 20, 33):                          # each a one-byte length, as openssl writes them
-        huge = longer(at, huge)
-    huge = huge[:2] + (int.from_bytes(huge[2:4], "big") + grow).to_bytes(2, "big") + huge[4:]
+
+def asking_for(rounds: int) -> bytes:
+    """The key file's body with its PBKDF2 round count, 2048, made `rounds`."""
+    old = der(0x02, (2048).to_bytes(2, "big"))
+    assert BODY.count(old) == 1
+    new = der(0x02, rounds.to_bytes(rounds.bit_length() // 8 + 1, "big"))
+    body, grow = BODY.replace(old, new), len(new) - len(old)
+    for at in (5, 18, 20, 33):                          # the lengths that enclose the round count: each
+        assert body[at] + grow < 0x80                   # one byte, as openssl writes them
+        body = body[:at] + bytes([body[at] + grow]) + body[at + 1:]
+    return body[:2] + (int.from_bytes(body[2:4], "big") + grow).to_bytes(2, "big") + body[4:]
+
+
+def test_a_round_count_is_changed_in_a_file_that_is_still_a_key_file():
+    assert asking_for(2048) == BODY
+    assert problem(pem_of(asking_for(4096), "ENCRYPTED PRIVATE KEY"), PASSPHRASE).kind == "wrong passphrase"
+
+
+@pytest.mark.parametrize("rounds", [grange_key.ROUNDS_MAX + 1, 2**31 - 1, 2**31, 2**40])
+def test_a_file_that_asks_for_absurd_work_is_refused_without_doing_it(monkeypatch, rounds):
+    """PBKDF2's round count is the file's to name. One past ROUNDS_MAX is not worked on."""
     monkeypatch.setattr(grange_key.hashlib, "pbkdf2_hmac", lambda *a: pytest.fail("worked on it"))
-    monkeypatch.setattr(grange_key.serialization, "load_pem_private_key", lambda *a: pytest.fail("handed on"))
-    p = problem(pem_of(huge, "ENCRYPTED PRIVATE KEY"), PASSPHRASE)
+    p = problem(pem_of(asking_for(rounds), "ENCRYPTED PRIVATE KEY"), PASSPHRASE)
     assert p.kind == "not a key" and "work" in str(p)
 
 
-def test_a_wrapper_this_code_does_not_open_goes_to_the_library(monkeypatch):
-    private = mldsa.MLDSA44PrivateKey.generate()
-    pem = private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                serialization.BestAvailableEncryption(b"hay"))
+OTHER_WRAPPERS = {      # each is one name in the file changed for another of the same length
+    "another scheme, PBES1": ("2a864886f70d01050d", "2a864886f70d01050a"),
+    "scrypt for PBKDF2": ("2a864886f70d01050c", "2b06010401da47040b"),
+    "another cipher, AES-256-GCM": ("60864801650304012a", "60864801650304012e"),
+    "another digest, SHA-224": ("2a864886f70d0209", "2a864886f70d0208"),
+}
 
-    def unknown(der, passphrase):
-        raise grange_key._Unknown
-    monkeypatch.setattr(grange_key, "_unwrap", unknown)
-    assert public_bytes(grange_key.read(pem, "hay").public) == private.public_key().public_bytes_raw()
-    assert problem(pem, "straw").kind == "wrong passphrase"
-    assert problem(PEM, PASSPHRASE).kind == "wrong passphrase"      # openssl's form: the library can't
-    other = ed25519.Ed25519PrivateKey.generate().private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.BestAvailableEncryption(b"hay"))
-    assert problem(other, "hay").kind == "not a key"
+
+@pytest.mark.parametrize("which", OTHER_WRAPPERS)
+@pytest.mark.parametrize("rounds", [2048, grange_key.ROUNDS_MAX + 1, 2**31 - 1, 2**31, 2**40])
+def test_a_file_locked_some_other_way_is_refused_at_once_whatever_work_it_asks_for(monkeypatch, which, rounds):
+    """Such a file once went to the cryptography library to try. The library does the work
+    the file names, minutes of it for 2**31 - 1 rounds, and for more it stops with an error
+    that is no Exception. make new-key writes no such file."""
+    old, new = (bytes.fromhex(h) for h in OTHER_WRAPPERS[which])
+    body = asking_for(rounds)
+    assert body.count(old) == 1
+    monkeypatch.setattr(grange_key.hashlib, "pbkdf2_hmac", lambda *a: pytest.fail("worked on it"))
+    monkeypatch.setattr(serialization, "load_pem_private_key", lambda *a, **k: pytest.fail("handed on"))
+    p = problem(pem_of(body.replace(old, new), "ENCRYPTED PRIVATE KEY"), PASSPHRASE)
+    assert p.kind == "not a key" and "make new-key" in str(p)
+
+
+def test_the_key_module_never_asks_the_library_to_read_a_file():
+    """Signing and AES are the library's; reading what a file holds is done here, with limits."""
+    source = Path(grange_key.__file__).read_text()
+    assert "serialization" not in source and "load_pem" not in source and "load_der" not in source
 
 
 def test_no_problem_says_anything_from_inside_the_file():
