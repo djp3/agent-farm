@@ -618,3 +618,51 @@ def test_openssl_checks_a_statement_signed_here(tmp_path):
     assert check("text") == 0
     (tmp_path / "other").write_bytes(_text_of({**said["signed"], "statement_serial": 13}))
     assert check("other") != 0
+
+
+# ---- a signed call (agent-grange's draft for 1.4.0, R5.44 and R5.45) ----------------------
+
+def test_the_text_a_calls_signature_covers_is_nine_lines_as_the_draft_writes_them():
+    """The draft's own example, a read at 09:00:00 UTC on 2026-12-27, signed here as a lead
+    agent signs it. Its text there is 173 bytes for a read-only agent; a lead agent's kind is
+    five characters shorter."""
+    text = grange_key.call_text("default", "alice-web", 1, 1798362000000, "GET", "/v1/agents?after=9124&wait=30")
+    assert text == (b"agent-grange call v1\n"
+                    b"default\n"
+                    b"lead_agent\n"
+                    b"alice-web\n"
+                    b"1\n"
+                    b"1798362000000\n"
+                    b"GET\n"
+                    b"/v1/agents?after=9124&wait=30\n"
+                    b"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n")
+    as_the_draft_has_it = text.replace(b"lead_agent\nalice-web\n", b"read_only_agent\nalice-frolic\n")
+    assert len(as_the_draft_has_it) == 173
+    body = b'{"signed":{},"sig":""}'
+    put = grange_key.call_text("default", "alice-web", 12, 1798362000000, "put", "/v1/statement", body)
+    assert put.split(b"\n")[4:] == [b"12", b"1798362000000", b"PUT", b"/v1/statement",
+                                    hashlib.sha256(body).hexdigest().encode(), b""]
+    assert grange_key.call_text("default", "alice-web", 1, 5, "GET", "/v1/mesh", b"") == \
+        grange_key.call_text("default", "alice-web", 1, 5, "GET", "/v1/mesh"), "no body is the body of nothing"
+
+
+def test_a_call_carries_six_headers_and_its_signature_checks_against_the_text():
+    key = grange_key.read(PEM, PASSPHRASE)
+    headers = grange_key.call_headers(key, "default", "mira-barn", 3, 1798362000000, "GET", "/v1/mesh")
+    assert list(headers) == ["Grange-Group", "Grange-Signer-Kind", "Grange-Signer-Id", "Grange-Key-Serial",
+                             "Grange-Signed-At", "Grange-Signature"]
+    assert [headers[name] for name in list(headers)[:5]] == ["default", "lead_agent", "mira-barn", "3", "1798362000000"]
+    sig = headers["Grange-Signature"]
+    assert len(sig) == 3228 and len(base64.b64decode(sig, validate=True)) == grange_key.SIG_BYTES
+    public = mldsa.MLDSA44PublicKey.from_public_bytes(base64.b64decode(key.public.removeprefix("ml-dsa-44:")))
+    public.verify(base64.b64decode(sig), grange_key.call_text("default", "mira-barn", 3, 1798362000000, "GET", "/v1/mesh"))
+    with pytest.raises(InvalidSignature):               # not the signature of a statement's text, or of another call's
+        public.verify(base64.b64decode(sig), grange_key.call_text("default", "mira-barn", 3, 1798362000001, "GET", "/v1/mesh"))
+    assert all("\n" not in value and "\r" not in value for value in headers.values())
+
+
+@pytest.mark.parametrize("serial, at", [(0, 5), (-1, 5), (True, 5), (1.0, 5), (grange_key.SERIAL_MAX + 1, 5),
+                                        (1, 0), (1, grange_key.SERIAL_MAX + 1), (1, "5")])
+def test_a_call_with_a_number_a_grange_would_refuse_is_never_signed(serial, at):
+    with pytest.raises(ValueError):
+        grange_key.call_headers(grange_key.read(PEM, PASSPHRASE), "default", "mira-barn", serial, at, "GET", "/v1/mesh")

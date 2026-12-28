@@ -28,6 +28,7 @@ def no_real_settings(monkeypatch, tmp_path):
     names its own file with monkeypatch.setenv still gets that one."""
     monkeypatch.setenv("AGENT_FARM_SETTINGS", str(tmp_path / "settings.json"))
     monkeypatch.delenv("CLAUDE_MONITOR_SETTINGS", raising=False)
+    monkeypatch.delenv("AGENT_FARM_GRANGE", raising=False)     # nor the grange the developer's shell names
 
 
 @pytest.fixture(autouse=True)
@@ -39,12 +40,12 @@ def no_real_codex(monkeypatch, tmp_path):
 
 class _Pushes(list):
     """The pushes an app made, as (port, agents); beside them who signed each, how long it was
-    to stand, the time limit it was given (None for the usual one), and whether it was the
-    statement on the way out."""
+    to stand, the time limit it was given (None for the usual one), whether it was the
+    statement on the way out, and the address it went to."""
 
     def __init__(self):
         super().__init__()
-        self.leads, self.stands, self.limits, self.lasts = [], [], [], []
+        self.leads, self.stands, self.limits, self.lasts, self.hosts = [], [], [], [], []
 
 
 @pytest.fixture(scope="session")
@@ -59,8 +60,9 @@ def grange_pushes(monkeypatch, tmp_path, grange_test_key):
     """No test reaches the agent-grange on this Mac, whose port is the default one: an app with
     reporting on would put made-up sessions on the team's boards. The pushes are kept here,
     as (port, agents), for a test that asks for this fixture by name, and each is accepted;
-    `leads`, `stands`, `limits` and `lasts` hold, for each, who signed it, how long it was to
-    stand, the time it was given and whether it was the statement on the way out.
+    `leads`, `stands`, `limits`, `lasts` and `hosts` hold, for each, who signed it, how long it
+    was to stand, the time it was given, whether it was the statement on the way out, and the
+    address it went to.
     gh's sign-in is read from an empty folder, so the owner is only what a test sets.
 
     Nor does any test read a key file of whoever runs it, or ask their Keychain or keyring for
@@ -69,8 +71,9 @@ def grange_pushes(monkeypatch, tmp_path, grange_test_key):
     the real push, of opening a key and of the stores hold their own references, taken at import."""
     pushes = _Pushes()
 
-    def accept(port, lead, agents, stands_s=grange.LIFETIME_S, limit=None, last=False):
+    def accept(port, lead, agents, stands_s=grange.LIFETIME_S, limit=None, last=False, host=grange.HOST):
         pushes.append((port, agents))
+        pushes.hosts.append(host)
         pushes.leads.append(lead)
         pushes.stands.append(stands_s)
         pushes.limits.append(limit)

@@ -5,6 +5,16 @@ Support/agent-farm on the Mac, ~/.config/agent-farm on Linux; override the path 
 AGENT_FARM_SETTINGS). Command-line flags win for one run
 but are not written back. Add a setting by adding a field with a default; unknown or
 malformed keys in the file are ignored so an old file never breaks startup.
+
+Which grange is reported to is set here: its address and its port, 127.0.0.1:7788 until
+another is given. The settings panel writes them as they are typed. One run can be given
+another grange without the file being touched, in the environment, in the words
+agent-grange-viz takes for the grange it reads:
+
+    AGENT_FARM_GRANGE=192.168.1.20          another address, the port as the file has it
+    AGENT_FARM_GRANGE=192.168.1.20:17981    another address and another port
+    AGENT_FARM_GRANGE=:17981                another port, the address as the file has it
+    AGENT_FARM_GRANGE=[fd7a::5]:7788        an IPv6 address is in brackets before a port
 """
 from __future__ import annotations
 
@@ -13,7 +23,9 @@ import logging
 import os
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from typing import Mapping
 
+import address
 import grange
 import grange_key
 from apppaths import data_dir
@@ -22,6 +34,8 @@ log = logging.getLogger("agent_farm.settings")
 
 DEFAULT_PATH = data_dir() / "settings.json"
 LEGACY_PATH = data_dir() / "monitor_settings.json"     # the name before the project was agent-farm
+GRANGE_ENV = "AGENT_FARM_GRANGE"    # names the grange to report to, for one run: an address, an address
+                                    # and a port, or a colon and a port (address.parse)
 
 
 @dataclass
@@ -42,7 +56,10 @@ class Settings:
     # The GitHub login sent as their owner; "" uses gh's sign-in. Kept out of repr(), which
     # the settings panel logs on every change: the log carries no login.
     grange_owner: str = field(default="", repr=False)
-    grange_port: int = grange.DEFAULT_PORT   # GRANGE_PORT in the grange's .env (edit here; not in the panel)
+    # Where the grange's API is: an IP address or a host's name, and the port there (GRANGE_PORT
+    # in the grange's .env). A host's name can hold a person's, so it stays out of repr() too.
+    grange_host: str = field(default=grange.HOST, repr=False)
+    grange_port: int = grange.DEFAULT_PORT
     # The lead agent these sessions go under, and its group: the names the group's super user
     # made this computer's key for (make new-key in agent-grange). "" sends nothing. The id and
     # the key file's path can hold a person's name, so they stay out of repr() like the login.
@@ -88,9 +105,13 @@ class Settings:
         if s.grange_owner and not grange.LOGIN.fullmatch(s.grange_owner):
             log.warning("grange_owner in %s is not a GitHub login; using gh's sign-in", p.name)
             s.grange_owner = ""
-        if isinstance(s.grange_port, bool) or not 0 < s.grange_port < 65536:
+        if address.port_of(s.grange_port) is None:
             log.warning("grange_port in %s is not a port; using %d", p.name, grange.DEFAULT_PORT)
             s.grange_port = grange.DEFAULT_PORT
+        host = address.host_of(s.grange_host)               # as it is kept: a name in lower case
+        if host is None:                                    # what it holds is not written out: it may be anything
+            log.warning("grange_host in %s is not %s; using %s", p.name, address.ADDRESS_WORDS, grange.HOST)
+        s.grange_host = host or grange.HOST
         if s.grange_lead_agent and not grange_key.ID.fullmatch(s.grange_lead_agent):
             log.warning("grange_lead_agent in %s is not a lead agent id (%s); nothing is sent without one",
                         p.name, grange_key.ID_WORDS)
@@ -110,3 +131,25 @@ class Settings:
             os.replace(tmp, p)
         except Exception as e:
             log.warning("could not write %s: %r", p, e)
+
+
+def grange_named(environ: Mapping | None = None) -> tuple:
+    """(address, port) as AGENT_FARM_GRANGE names them, each None where it names none. Both
+    are None when it is not set, and when what it holds names no grange: the log says so, and
+    nothing is taken from half of it."""
+    text = (os.environ if environ is None else environ).get(GRANGE_ENV, "").strip()
+    if not text:
+        return None, None
+    try:
+        return address.parse(text)
+    except ValueError as why:                               # what it holds is not written out either
+        log.warning("%s does not name a grange (%s); using the settings", GRANGE_ENV, why)
+        return None, None
+
+
+def grange_place(settings: Settings, named: tuple | None = None) -> tuple:
+    """(address, port) of the grange agent-farm reports to as it starts: what the environment
+    names, and the settings' for whatever it does not. `named` is grange_named()'s when it
+    has been read already, so that what it has to say of the environment is logged once."""
+    host, port = grange_named() if named is None else named
+    return host or settings.grange_host, port or settings.grange_port
