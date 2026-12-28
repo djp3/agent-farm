@@ -52,6 +52,7 @@ from textual.widgets.tree import TreeNode
 
 from collector import (Agent, Collector, ErrorCounter, Instance, Shell, clean_text,
                        fmt_age, fmt_tokens, setup_logging)
+import address
 import desktop
 import grange
 import grange_key
@@ -62,7 +63,7 @@ from expiring import WINDOW_DAYS as EXPIRY_DAYS
 from limits import EXTRA_LABEL, OVER_PCT, WARN_PCT, WEEK_S, LimitsReport, PlanLimits, Window
 from ordering import DEFAULT_ORDERING, ORDERINGS, Ordering, get_ordering
 from projects import project_label
-from settings import Settings
+from settings import GRANGE_ENV, Settings, grange_named, grange_place
 from usage import WINDOW_DAYS, DayUsage, UsageScanner, fmt_count
 
 log = logging.getLogger("agent_farm.app")
@@ -1907,6 +1908,8 @@ class SettingsScreen(Screen):
     #grange-add-row Input { width: 1fr; }
     #settings #grange-owner, #settings #grange-lead, #settings #grange-passphrase { width: 26; }
     #settings #grange-key-file { width: 52; }
+    #settings #grange-host { width: 30; }
+    #settings #grange-port { width: 11; }
     #settings #grange-status { margin-bottom: 1; }
     """
 
@@ -1917,6 +1920,7 @@ class SettingsScreen(Screen):
         self.settings = settings
         self.on_change = on_change
         self._owner_note: Text | None = None
+        self._place_note: Text | None = None         # why the grange's address or port typed was not saved
         self._lead_note: Text | None = None          # why the lead agent id typed was not saved
         self._key_note: Text | None = None           # why the key file's place typed was not saved
         self._pass_note: Text | None = None          # how the passphrase typed went
@@ -1951,9 +1955,14 @@ class SettingsScreen(Screen):
                     yield RadioButton(f"{o.name}  —  {o.description}", value=(o.name == self.settings.ordering))
             yield Static("Report to agent-grange", classes="section")
             with Horizontal(classes="row"):
-                yield Label(f"Send the sessions below to agent-grange on {desktop.current().this_machine}  "
-                            "(g turns it on and off)")
+                yield Label("Send the sessions below to agent-grange  (g turns it on and off)")
                 yield Switch(value=self.settings.grange_report, id="grange_report")
+            with Horizontal(classes="row"):
+                yield Label("Its address and port  (Enter saves each)")
+                yield Input(value=self.settings.grange_host, max_length=address.NAME_MOST + 2, id="grange-host",
+                            placeholder=grange.HOST)
+                yield Input(value=str(self.settings.grange_port), max_length=5, restrict=r"[0-9]*",
+                            id="grange-port", placeholder=str(grange.DEFAULT_PORT))
             with Horizontal(classes="row"):
                 yield Label("Your GitHub login, sent as their owner  (Enter saves it)")
                 gh = getattr(self.app, "_gh_login", "")
@@ -2002,8 +2011,59 @@ class SettingsScreen(Screen):
         except NoMatches:                      # closing: esc left the login field mid-edit
             return
         words = getattr(self.app, "grange_words", None)
-        line.update(self._owner_note or self._lead_note or self._key_note or self._pass_note
-                    or Text(words() if words else "", style="dim"))
+        said = (self._place_note or self._owner_note or self._lead_note or self._key_note or self._pass_note
+                or Text(words() if words else "", style="dim"))
+        line.update(Text("\n").join([said, *(Text(more, style="dim") for more in self._place_words())]))
+
+    def _place_words(self) -> list[str]:
+        """What the status line says under how reporting goes, about where the grange is: that
+        the environment named one as agent-farm started, since the fields then hold another
+        than the one it started with; and, of a grange on another computer, what the way
+        there does to what is sent."""
+        out = []
+        host, port = getattr(self.app, "grange_env", (None, None))
+        if host or port:
+            named = address.written(host, port) if host and port else host or f":{port}"
+            out.append(f"{GRANGE_ENV} names {named}: agent-farm starts with that, over what is saved here.")
+        at = getattr(self.app, "grange_at", None)
+        if at is not None and not address.is_here(at[0]):
+            out.append("What is sent to a grange on another computer crosses the network as it is, "
+                       "not encrypted. Use a network you trust.")
+        return out
+
+    def _commit_place(self, box: Input) -> None:
+        """The grange's address, or its port, as typed: saved on Enter or on leaving the field,
+        like the login. An emptied field is the usual one again. What is no address, or no
+        port, is not saved, and the status line says why. One that changes is where the lists
+        go from then on, whatever the environment named as agent-farm started: it is the
+        newest word. One left as it was changes nothing, so going through the fields with
+        tab does not take a run away from the grange the environment gave it."""
+        s, typed = self.settings, box.value.strip()
+        self._place_note = None
+        if box.id == "grange-host":
+            host = address.host_of(typed) if typed else grange.HOST
+            if host is None:
+                self._place_note = Text(f"{typed[:40]!r} is not an address ({address.ADDRESS_WORDS} is one), "
+                                        "so it was not saved.", style=RED)
+            else:
+                box.value = host                     # as it is kept: a name in lower case, no brackets
+            changed = host is not None and host != s.grange_host
+            s.grange_host = host if changed else s.grange_host
+        else:
+            port = address.port_of(typed) if typed else grange.DEFAULT_PORT
+            if port is None:
+                self._place_note = Text(f"{typed[:40]!r} is not a port ({address.PORT_WORDS} is one), "
+                                        "so it was not saved.", style=RED)
+            else:
+                box.value = str(port)
+            changed = port is not None and port != s.grange_port
+            s.grange_port = port if changed else s.grange_port
+        if changed:
+            goes = getattr(self.app, "grange_goes_to", None)
+            if goes is not None:
+                goes(s.grange_host, s.grange_port)
+            self._changed()
+        self._show_grange_status()
 
     def _commit_owner(self) -> None:
         """The login field's value becomes the owner once Enter or leaving the field says it is
@@ -2128,6 +2188,8 @@ class SettingsScreen(Screen):
             return
         if event.input.id == "grange-owner":
             self._commit_owner()
+        elif event.input.id in ("grange-host", "grange-port"):
+            self._commit_place(event.input)
         elif event.input.id == "grange-lead":
             self._commit_lead()
         elif event.input.id == "grange-key-file":
@@ -2154,6 +2216,9 @@ class SettingsScreen(Screen):
         if event.input.id == "grange-owner" and self._owner_note is not None:
             self._owner_note = None                # being fixed
             self._show_grange_status()
+        if event.input.id in ("grange-host", "grange-port") and self._place_note is not None:
+            self._place_note = None
+            self._show_grange_status()
         if event.input.id == "grange-lead" and self._lead_note is not None:
             self._lead_note = None
             self._show_grange_status()
@@ -2171,6 +2236,8 @@ class SettingsScreen(Screen):
             await self._add_pattern()
         elif event.input.id == "grange-owner":
             self._commit_owner()
+        elif event.input.id in ("grange-host", "grange-port"):
+            self._commit_place(event.input)
         elif event.input.id == "grange-lead":
             self._commit_lead()
         elif event.input.id == "grange-key-file":
@@ -2366,6 +2433,14 @@ class AgentFarm(App):
         self._grange_key_again = 0.0              # when a file that was not there is looked for again
         self._grange_passphrase = ""              # typed this run; kept only here when no store keeps it
         self._grange_signer: grange.Lead | None = None   # who signed the statement that stands
+        # The grange the lists go to, as (address, port): what the environment or the settings
+        # name as agent-farm starts, and what the settings panel names from then on. And where
+        # the statement that stands went, which is where it is taken back. What the environment
+        # named is read once, here: the panel says it, and a value that names no grange is
+        # logged the once.
+        self.grange_env: tuple = grange_named()
+        self.grange_at: tuple[str, int] = grange_place(self.settings, self.grange_env)
+        self._grange_sent_to: tuple[str, int] | None = None
         self._grange_gone = False                 # the statement on the way out has been sent
         self._grange_on = False                   # reporting was on, with an owner and a lead agent id
         # When reporting was on and how the grange answered, for the band under agents at work.
@@ -2485,9 +2560,10 @@ class AgentFarm(App):
                 or r.reply is None or r.reply.kind != "accepted":
             return
         self._grange_gone = True
+        host, port = self._grange_sent_to or self.grange_at     # where the statement stands
         try:
-            grange.put_statement(self.settings.grange_port, lead, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S,
-                                 last=True)     # a push that is out just now is not signed again past it
+            grange.put_statement(port, lead, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S,
+                                 last=True, host=host)      # a push that is out just now is not signed again past it
         except Exception:
             log.exception("the last statement to agent-grange failed")
 
@@ -3145,8 +3221,19 @@ class AgentFarm(App):
                                 grange_key.key_file(*self._grange_wanted()), self.grange_key_problem)
 
     def grange_words(self) -> str:
-        s = self.settings
-        return self.grange.words(s.grange_report, self.grange_waiting_for(), s.grange_port, time.time())
+        host, port = self.grange_at
+        return self.grange.words(self.settings.grange_report, self.grange_waiting_for(), port, time.time(), host)
+
+    def grange_goes_to(self, host: str, port: int) -> None:
+        """The settings panel named another grange: the lists go there from the next tick on.
+        What the last one answered says nothing of this one. A statement that stands at the
+        last one is taken back there first (_grange_tick), as turning reporting off does, so
+        the boards it reaches do not go on showing these sessions until it expires."""
+        if (host, port) == self.grange_at:
+            return
+        self.grange_at = (host, port)
+        self.grange.moved()
+        log.info("the grange reported to is now the one %s", grange.logged(port, host))
 
     def _grange_key_tick(self, now: float) -> None:
         """Open the lead agent's key file when it is not open: at the first tick with reporting
@@ -3257,9 +3344,11 @@ class AgentFarm(App):
         if on:
             self._grange_key_tick(now)
         lead = self.grange_lead if on else None
-        # A statement of another lead agent, or of another key, stands: that one is taken back
-        # first, by the key that signed it, and the tick after begins with this one.
-        other = lead is not None and self._grange_signer is not None and self._grange_signer is not lead
+        # A statement of another lead agent, or of another key, stands, or one that went to
+        # another grange than the one now named: that one is taken back first, by the key that
+        # signed it and where it went, and the tick after begins with this one.
+        moved = self._grange_sent_to is not None and self._grange_sent_to != self.grange_at
+        other = lead is not None and self._grange_signer is not None and (self._grange_signer is not lead or moved)
         if other:
             lead = None
         agents, matched = (grange.report(self.instances, s.grange_patterns, owner)
@@ -3270,27 +3359,37 @@ class AgentFarm(App):
         if push is not None:
             signer = lead if lead is not None else self._grange_signer
             self._grange_signer = lead
+            # A list goes to the grange now named. The empty one that takes a statement back
+            # goes where that statement went.
+            at = self.grange_at if lead is not None else self._grange_sent_to or self.grange_at
+            self._grange_sent_to = at if lead is not None else None
             if signer is None:              # nothing ever signed, so nothing stands
-                self.grange.done(grange.Reply(None, "no key"), now, s.grange_port)
+                self.grange.done(grange.Reply(None, "no key"), now, at[1], at[0])
             else:
-                self.push_grange(s.grange_port, signer, push, agents is not None)
+                self.push_grange(at, signer, push, agents is not None)
         elif other and not self.grange.out:
-            self._grange_signer = None      # nothing of the other's stands
+            self._grange_signer = self._grange_sent_to = None      # nothing of the other's stands
 
     @work(thread=True, group="grange")
-    def push_grange(self, port: int, lead: grange.Lead, agents: list[dict], on: bool) -> None:
+    def push_grange(self, at: tuple[str, int], lead: grange.Lead, agents: list[dict], on: bool) -> None:
+        host, port = at
         try:
-            reply = grange.put_statement(port, lead, agents, grange.LIFETIME_S if on else grange.FAREWELL_S)
+            reply = grange.put_statement(port, lead, agents, grange.LIFETIME_S if on else grange.FAREWELL_S,
+                                         host=host)
         except Exception as e:             # put_statement answers rather than raises; this is a bug
             log.exception("push to agent-grange failed")
             reply = grange.Reply(None, type(e).__name__)
-        self._on_ui(self._grange_done, reply, port, on)
+        self._on_ui(self._grange_done, reply, at, on)
 
-    def _grange_done(self, reply: grange.Reply, port: int, on: bool) -> None:
+    def _grange_done(self, reply: grange.Reply, at: tuple[str, int], on: bool) -> None:
         if self._grange_gone:               # the answer to a push the statement on the way out overtook:
             return                          # nothing is reporting now, so it is no mark in the band
+        if at != self.grange_at:            # of a grange that is no longer the one reported to: how it
+            self.grange.dropped()           # answered is no word on this one, and no mark in the band
+            self._grange_tick()             # the list waits for nothing else to go to the one now named
+            return
         now = time.time()
-        self.grange.done(reply, now, port)
+        self.grange.done(reply, now, at[1], at[0])
         # The empty list that turning off sends is not reporting, nor is an answer that comes
         # back after reporting was turned off.
         if on and self.settings.grange_report:

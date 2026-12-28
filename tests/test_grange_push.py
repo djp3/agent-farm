@@ -325,6 +325,50 @@ def test_the_serial_is_past_the_newest_the_grange_has_taken(server):
     assert g.said()["signed"]["statement_serial"] < ahead
 
 
+def test_a_serial_a_grange_names_from_over_a_hundred_years_ahead_is_not_signed_past(server):
+    """What a grange says it has taken is not signed, and on the way from another computer
+    anyone can say it. One answer naming a serial just short of the largest there is must not
+    have the lead agent sign the last serials it has: a grange that took one of those would
+    take nothing later under the key."""
+    who = lead()
+    g = server(taken=[1, grange_key.SERIAL_MAX - 2])
+    assert REAL_PUT(g.port, who, AGENTS) == grange.Reply(None, grange.AHEAD)
+    assert g.got == [] and who.last_serial == 0          # nothing signed, and what it named is not kept
+    assert who.key_serial is None                        # the next push begins by asking again
+    honest = server()
+    assert REAL_PUT(honest.port, who, AGENTS).kind == "accepted"
+    assert abs(honest.said()["signed"]["statement_serial"] - time.time() * 1000) < 60_000
+
+
+def test_a_refusal_that_names_a_serial_from_over_a_hundred_years_ahead_is_not_signed_past_either(server):
+    forged = refusal("not_newer", key_serial_taken=1, statement_serial_taken=grange_key.SERIAL_MAX - 2)
+    g = server(puts=[(409, forged), (204, b"")])
+    who = lead()
+    who.key_serial = 1                                   # known from before: nothing to ask
+    assert REAL_PUT(g.port, who, AGENTS) == grange.Reply(None, grange.AHEAD)
+    assert len(g.got) == 1                               # the one it refused: no second, signed past it
+    assert who.last_serial == g.said()["signed"]["statement_serial"]
+    assert REAL_PUT(g.port, who, AGENTS).kind == "accepted"     # and the next push goes as any other
+    assert abs(g.said()["signed"]["statement_serial"] - time.time() * 1000) < 60_000
+
+
+def test_a_serial_a_century_ahead_is_still_signed_past_as_a_clock_that_was_wrong_leaves_one(server):
+    ahead = int(time.time() * 1000) + grange.AHEAD_MAX_MS - 60_000
+    g = server(taken=[1, ahead])
+    assert REAL_PUT(g.port, lead(), AGENTS).kind == "accepted"
+    assert g.said()["signed"]["statement_serial"] == ahead + 1
+    assert grange.AHEAD_MAX_MS * 1000 < grange_key.SERIAL_MAX        # and the serials are nowhere near used up
+
+
+def test_the_status_of_a_serial_too_far_ahead_does_not_send_you_to_the_grange_s_port():
+    r = grange.Reporter()
+    r.next_push(A, T)
+    r.done(grange.Reply(None, grange.AHEAD), T, 7788)
+    assert r.words(True, "", 7788, T, "barn.local") == (
+        "On, but the push to barn.local:7788 failed (the grange names a serial over 100 years ahead of "
+        "this computer's clock, and nothing is signed past that). Trying again every 20 s.")
+
+
 def test_an_empty_list_is_a_statement_too_and_stands_as_long_as_it_is_given(server):
     g = server()
     before = int(time.time() * 1000)
@@ -1486,7 +1530,7 @@ def test_quitting_sends_nothing_when_nothing_of_ours_stands(tmp_path, monkeypatc
         assert grange_pushes == []
     tried = []
 
-    def down(port, who, agents, stands_s=grange.LIFETIME_S, limit=None, last=False):
+    def down(port, who, agents, stands_s=grange.LIFETIME_S, limit=None, last=False, host=grange.HOST):
         tried.append(agents)
         return grange.Reply(None, "not running")
 
