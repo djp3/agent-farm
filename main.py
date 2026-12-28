@@ -2052,7 +2052,8 @@ class SettingsScreen(Screen):
         if found is None:
             return
         (host, port), shown, held = found
-        here = address.is_here(host)
+        here = address.is_here(host)                # which a grange elsewhere is as well, at the end of a tunnel
+        computer = desktop.current().this_machine
         t = Text()
         if held:
             t.append(f"{grange.the_grange(port, host).capitalize()} shows another fingerprint than the one you "
@@ -2060,18 +2061,20 @@ class SettingsScreen(Screen):
             t.append(f"confirmed  {held}\nshows now  {shown}\n\n")
             t.append("Either it has a new key or something else answers there, and agent-farm cannot tell which. "
                      f"Nothing is sent. It looks again every {grange.RETRY_S:g} s, and reports again once the "
-                     "confirmed one is back. If " + ("you know that the key is new (after make new-tls-key, or when "
-                                               "the grange's volume was lost)" if here else
-                                               "the grange's user says that the key is new") +
+                     "confirmed one is back. If " +
+                     ("you know that the key is new (after make new-tls-key, or when the grange's volume was lost), "
+                      "or its user says so of a grange that a tunnel brings here" if here else
+                      "the grange's user says that the key is new") +
                      ", forget the old one, and the new one is shown here for you to confirm.")
         else:
             t.append(f"{grange.the_grange(port, host).capitalize()} shows this fingerprint, and nobody has confirmed "
                      "it yet:\n\n", style=YELLOW)
             t.append(f"{shown}\n\n")
+            sent = ("the grange's user sent you, by a way nobody on the network can change: in person, by voice, "
+                    "or in a message you both trust.")
             t.append("Compare it with the TLS key " +
-                     ("that make up prints in agent-grange (make info prints it again)." if here else
-                      "the grange's user sent you, by a way nobody on the network can change: in person, by voice, "
-                      "or in a message you both trust.") +
+                     (f"that make up prints in agent-grange on {computer} (make info prints it again). If a tunnel "
+                      f"brings a grange on another computer here, compare it with the one {sent}" if here else sent) +
                      " Once you confirm it, agent-farm sends to that grange, refuses any other at its address, "
                      "and does not ask again.")
         self.query_one("#grange-fingerprint-words", StillText).update(t)

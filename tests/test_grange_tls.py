@@ -428,7 +428,9 @@ def test_the_first_time_nothing_is_sent_until_the_fingerprint_is_confirmed_and_t
         assert _status(app).startswith("On, but nothing is sent until you confirm the fingerprint")
         words, buttons = _asked(app)
         assert HELD in words.split("\n"), "whole, and on a line of its own, to be compared"
-        assert "the TLS key that make up prints" in words and buttons == ["grange-confirm"]
+        assert "the TLS key that make up prints in agent-grange on this " in words and buttons == ["grange-confirm"]
+        assert "If a tunnel brings a grange on another computer here, compare it with the one the grange's user " \
+               "sent you" in words, "an address of this computer's says only where the tunnel begins"
         assert not p.read_text().count("sha256"), "nothing is kept that nobody confirmed"
         await _press(app, pilot, "#grange-confirm")
         await _until(pilot, lambda: g.statements)
@@ -475,6 +477,7 @@ def test_a_grange_with_another_key_is_sent_nothing_until_the_old_one_is_forgotte
         words, buttons = _asked(app)
         assert f"confirmed  {HELD}" in words.split("\n") and f"shows now  {new.hash}" in words.split("\n")
         assert buttons == ["grange-forget"], "a changed key is never confirmed in one step"
+        assert "or its user says so of a grange that a tunnel brings here, forget the old one" in words
         assert "shows another fingerprint than the one confirmed for it" in _status(app)
         assert len(g.calls) == before
         await _press(app, pilot, "#grange-forget")
@@ -840,6 +843,7 @@ def test_a_grange_on_another_computer_is_compared_with_what_its_user_sent(signed
         await pilot.press("s")
         await pilot.pause(0.3)
         assert "the TLS key the grange's user sent you, by a way nobody on the network can change" in _asked(app)[0]
+        assert "make up" not in _asked(app)[0] and "tunnel" not in _asked(app)[0]
 
     _run(app, steps)
 
