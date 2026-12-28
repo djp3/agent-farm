@@ -184,7 +184,10 @@ def connect(sock: socket.socket, held: str, until: float) -> Encrypted:
     tls.set_connect_state()
     over = Encrypted(tls, sock, until)
     over.handshake()
-    certificate = tls.get_peer_certificate(as_cryptography=True)
+    try:
+        certificate = tls.get_peer_certificate(as_cryptography=True)
+    except Exception:           # one that cannot be read at all: InvalidVersion, for one, is no ValueError
+        certificate = None
     shown = key_hash(certificate) if certificate is not None else ""
     if not shown:
         raise _broken(errno.EPROTO, "an answer that is not a grange's")
