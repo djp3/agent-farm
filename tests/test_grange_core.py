@@ -59,7 +59,8 @@ def test_the_program_reports_to_a_grange_over_its_encrypted_port(tmp_path):
                                stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True)
     os.close(theirs)
     try:
-        assert until(lambda: g.statements, 40), shown[-3000:].decode("utf-8", "replace")
+        # A core that was just built takes over half a minute to start the first time on CI's Mac.
+        assert until(lambda: g.statements, 180), shown[-3000:].decode("utf-8", "replace")
         assert g.refused == [] and g.statements[0]["agents"] == [], "no session is running in that home folder"
         os.write(ours, b"q")
         assert until(lambda: program.poll() is not None, 15), "q quits it"
