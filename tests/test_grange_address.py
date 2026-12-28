@@ -5,8 +5,10 @@ left behind. Made-up names and addresses only. No test here reaches another comp
 app's pushes are conftest's, and the calls that are real go to a grange of our own on this
 one, by its name or its IPv6 address."""
 import asyncio
+import errno
 import json
 import logging
+import os
 import socket
 import threading
 import time
@@ -173,6 +175,27 @@ def test_a_name_found_inside_the_limit_gets_its_call(monkeypatch, signed):
     assert g.routes() == ["GET /v1/mesh/gossip", "PUT /v1/statement"] and g.statements[0]["agents"] == AGENTS
 
 
+def test_with_ipv6_turned_off_a_name_that_has_such_an_address_too_is_reached_by_its_other(monkeypatch, signed):
+    """The system refuses to make a socket for it, before there is anything to connect."""
+    g, real = signed(), socket.socket
+
+    class NoIPv6(real):
+        def __init__(self, family=-1, *args, **kwargs):
+            if family == socket.AF_INET6:
+                raise OSError(errno.EAFNOSUPPORT, os.strerror(errno.EAFNOSUPPORT))
+            super().__init__(family, *args, **kwargs)
+
+    six = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", g.port, 0, 0))
+    four = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", g.port))
+    found = [six, four]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: found)
+    monkeypatch.setattr(socket, "socket", NoIPv6)
+    assert REAL_PUT(g.port, lead(), AGENTS, host="barn.example") == grange.Reply(204)
+    found.remove(four)                                   # and with no other, that is what went wrong
+    reply = REAL_PUT(g.port, lead(), AGENTS, host="barn.example")
+    assert reply == grange.Reply(None, os.strerror(errno.EAFNOSUPPORT))
+
+
 DEAD = "192.0.2.1"                  # an address kept for examples: nothing is ever sent to it here
 
 
@@ -258,6 +281,17 @@ def test_a_grange_here_is_named_by_its_port_and_one_elsewhere_by_its_address():
     (grange.Reply(404, found="too old"),
      "On, but the grange at barn.local:7791 is older than agent-grange 1.5.0, the first whose port "
      "is encrypted (make update brings it up to date). Trying again every 20 s."),
+    (grange.Reply(None, "an answer that is not a grange's"),
+     "On, but the push to barn.local:7791 failed (an answer that is not a grange's). Trying again every 20 s."),
+    (grange.Reply(None, "the encrypted connection failed: bad signature"),
+     "On, but the push to barn.local:7791 failed (the encrypted connection failed: bad signature). Trying again "
+     "every 20 s."),
+    (grange.Reply(None, "its key exchange is not the post-quantum one that a grange takes"),
+     "On, but the push to barn.local:7791 failed (its key exchange is not the post-quantum one that a grange "
+     "takes). Trying again every 20 s."),
+    (grange.Reply(None, grange.NO_TLS, found="too old"),
+     "On, but what answers at barn.local:7791 does not speak TLS. Either it is a grange older than agent-grange "
+     "1.5.0 (make update brings it up to date), or that is not the grange's port. Trying again every 20 s."),
 ])
 def test_the_status_line_names_a_grange_elsewhere_by_its_address(reply, words):
     status = grange.Reporter()

@@ -1160,8 +1160,11 @@ def test_with_reporting_off_nothing_is_pushed(tmp_path, monkeypatch, grange_push
     _run(app, steps)
 
 
+CONFIRMED = {f"127.0.0.1:{grange.DEFAULT_PORT}": "sha256:" + "0" * 64}
+
+
 def test_g_turns_reporting_off_and_on_and_saves_it(tmp_path, monkeypatch, grange_pushes):
-    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat", grange_tls_keys=CONFIRMED)
 
     async def steps(app, pilot):
         await pilot.press("g")
@@ -1537,8 +1540,8 @@ def test_after_the_statement_on_the_way_out_the_app_pushes_nothing_and_marks_no_
         app.collector.snapshot = lambda: _instances() + [Instance(pid=104, session_id="s4", name="proj-3 new",
                                                                   status="busy")]
         await pilot.pause(2.2)                           # two snapshots with another list
-        app._grange_done(grange.Reply(None, grange.LEFT), grange.DEFAULT_PORT, True)
-        app._grange_done(grange.Reply(409, "words"), grange.DEFAULT_PORT, True)
+        app._grange_done(grange.Reply(None, grange.LEFT), grange.DEFAULT_PORT, True, "")
+        app._grange_done(grange.Reply(409, "words"), grange.DEFAULT_PORT, True, "")
         assert len(grange_pushes) == 2 and app.grange.reply.kind == "accepted"
         assert [list(span) for span in app.grange_history.spans] == spans
 

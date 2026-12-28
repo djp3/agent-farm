@@ -42,8 +42,13 @@ from cryptography.hazmat.primitives.asymmetric import mldsa
 from OpenSSL import SSL
 
 HASH = re.compile(r"sha256:[0-9a-f]{64}")       # a TLS key's hash, as a grange writes it (R5.51)
+EXCHANGE = "X25519MLKEM768"                     # the one key exchange a grange takes, post-quantum (R5.50)
 SEND_MAX = 16 * 1024                            # bytes handed to OpenSSL at a time: one TLS record's
 CLOSED = "the connection was closed"
+# What went wrong with a server that answered, in the words of the OSError: none of it is a grange's.
+NOT_A_GRANGES = "an answer that is not a grange's"
+OTHER_EXCHANGE = "its key exchange is not the post-quantum one that a grange takes"
+FAILED = "the encrypted connection failed: "                # and OpenSSL's reason after it
 # OpenSSL's reason for giving up when the first bytes to come are not a TLS server's. A plain
 # HTTP server takes the start of a handshake for a bad request, and says so in plain text.
 NOT_TLS = "wrong version number"
@@ -101,10 +106,10 @@ class Encrypted:
     headers, while the body is still to be read. Whoever made the socket closes it."""
 
     def __init__(self, tls: SSL.Connection, sock: socket.socket, until: float) -> None:
-        self._tls, self._sock, self._until = tls, sock, until
+        self._tls, self._sock, self.until = tls, sock, until
 
     def _wait(self, events: int) -> None:
-        left = self._until - time.monotonic()
+        left = self.until - time.monotonic()
         waiting = select.poll()                         # select() takes no descriptor past 1023
         waiting.register(self._sock, events)
         if left <= 0 or not waiting.poll(left * 1000):
@@ -113,7 +118,7 @@ class Encrypted:
     def _do(self, what, *args):
         """Call one of the TLS connection's own methods, waiting on the socket as it asks to."""
         while True:
-            if time.monotonic() >= self._until:
+            if time.monotonic() >= self.until:
                 raise TimeoutError
             try:
                 return what(*args)
@@ -129,7 +134,7 @@ class Encrypted:
                 why = e.args[0][-1][-1] if e.args and e.args[0] else "no reason given"
                 if why == NOT_TLS:
                     raise NotEncrypted("what answers there does not speak TLS") from None
-                raise _broken(errno.EPROTO, f"the encrypted connection failed: {why}") from None
+                raise _broken(errno.EPROTO, FAILED + why) from None
 
     def handshake(self) -> None:
         self._do(self._tls.do_handshake)
@@ -170,24 +175,34 @@ class _Reader(io.RawIOBase):
         return self._over.read_into(into)
 
 
-def connect(sock: socket.socket, held: str, until: float) -> Encrypted:
+def connect(sock: socket.socket, held: str, until: float, shown_by: float | None = None) -> Encrypted:
     """Encrypt a socket that is connected to a grange, and hold the grange to the key whose
     hash is `held` ("" when nobody has confirmed one). By `until` (time.monotonic()), or
-    TimeoutError. NotHeld when it shows another key, and always when `held` is "";
-    NotEncrypted when it does not speak TLS; OSError for anything else that goes wrong. In
-    none of these has anything been sent but the start of a handshake."""
+    TimeoutError; `shown_by`, when given, is an earlier end for the handshake alone, for a
+    caller with another address to try. NotHeld when it shows another key, and always when
+    `held` is ""; NotEncrypted when it does not speak TLS; OSError for anything else that goes
+    wrong, a key exchange that is not a grange's among it. In none of these has anything been
+    sent but a handshake."""
     context = SSL.Context(SSL.TLS_CLIENT_METHOD)
     context.set_min_proto_version(SSL.TLS1_3_VERSION)
     context.set_verify(SSL.VERIFY_NONE)                 # of the certificate; the key's own signature is checked
     sock.setblocking(False)
     tls = SSL.Connection(context, sock)
     tls.set_connect_state()
-    over = Encrypted(tls, sock, until)
+    over = Encrypted(tls, sock, until if shown_by is None else min(until, shown_by))
     over.handshake()
-    certificate = tls.get_peer_certificate(as_cryptography=True)
+    over.until = until
+    try:
+        certificate = tls.get_peer_certificate(as_cryptography=True)
+    except Exception:           # one that cannot be read at all: InvalidVersion, for one, is no ValueError
+        certificate = None
     shown = key_hash(certificate) if certificate is not None else ""
     if not shown:
-        raise _broken(errno.EPROTO, "an answer that is not a grange's")
+        raise _broken(errno.EPROTO, NOT_A_GRANGES)
+    # pyOpenSSL cannot offer this one alone, so a server may choose another, which no grange does.
+    # Over that, what is recorded today could be read once there are the computers for it.
+    if tls.get_group_name() != EXCHANGE:
+        raise _broken(errno.EPROTO, OTHER_EXCHANGE)
     if shown != held:
         raise NotHeld(shown, held)
     return over

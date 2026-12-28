@@ -52,7 +52,9 @@ Python, so day-to-day development never touches Swift or the bundle. Linux uses 
 From a checkout the settings file is `settings.json` next to the code (or
 `AGENT_FARM_SETTINGS`), and logs go to `logs/agent-farm.log` and `logs/supervisor.log`.
 `AGENT_FARM_ORDER` and `AGENT_FARM_USAGE=1` do what the flags do, and `AGENT_FARM_GRANGE`
-names the grange to report to for one run (`settings.py`). The pre-rename names
+names the grange to report to for one run (`settings.py`). `AGENT_FARM_ITERM2=off` leaves
+iTerm2 alone, for a test that runs the whole program (`tests/test_grange_core.py`): with it no
+pass is asked for and nothing connects. The pre-rename names
 (`CLAUDE_MONITOR_*`, `monitor_settings.json`) are still read for one release; an old
 settings file is renamed in place on first load.
 
@@ -133,6 +135,7 @@ and Linux, and would move behind the interface then:
 - `grange` reads gh's login from `~/.config/gh` (`GH_CONFIG_DIR` overrides it)
 - `codex_status_hook.record` and `codex_sessions` lock the events file with `fcntl`, and the
   latter waits on the app-server's pipe with `select`
+- `grange_tls.Encrypted` waits on the connection to a grange with `select.poll`
 
 ## Linux development
 

@@ -329,8 +329,11 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
     computer, with the one its user sent you, and press the button if they are the same.
     agent-farm keeps it for that address and port and does not ask again. A grange that shows
     another one later is sent nothing, and both are shown: it has a new key (`make new-tls-key`
-    makes one, and so does a lost volume), or something else answers there. When you know that
-    the key is new, forget the old one with the button there, and confirm the new one.
+    makes one, and so does a lost volume), or something else answers there. agent-farm looks
+    again every 20 seconds, sending nothing, and reports again once the confirmed one is back.
+    When you know that the key is new, forget the old one with the button there, and confirm
+    the new one. The one you confirmed stays here to be seen, with a button that forgets it,
+    should it turn out to be the wrong one.
   - **Your GitHub login**: the one `gh` is signed in with on github.com, or the one you type
     (Enter saves it). With neither, nothing is sent.
   - **The lead agent id**: the name this computer's sessions go under on the boards, which
@@ -371,12 +374,13 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
     that nobody has confirmed or that is not the one confirmed. On the grange's
     side: none is running (`make up` in agent-grange starts it), or nothing answers at the
     address you gave;
-    it is out of date, or older than 1.5.0 (`make update`); it does not carry your
+    it is out of date, or older than 1.5.0 (`make update`), or the port is some other
+    server's, which cannot be told from such an old grange; it does not carry your
     group; it remembers no key for this computer yet, which your super user sends with
     `make new-key` or `make reload-key`; it remembers another key than the one in your
     key file; or its clock and this computer's differ, by how much. agent-farm keeps trying
-    every 20 seconds, except that a grange whose fingerprint waits for you is not asked again
-    until you have seen to it, or turned reporting off and on.
+    every 20 seconds, except that a grange whose fingerprint nobody has confirmed is not asked
+    again until you have seen to it, or turned reporting off and on.
 
   #### A grange somewhere else
 

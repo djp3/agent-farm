@@ -107,6 +107,7 @@ KINDS = ("accepted", "out of date", "not running", "no answer", "refused",
 # for its address, or another was confirmed. Nothing was sent, and nothing is until a person has
 # seen to it, so these are no answers of the grange's and are never in the history.
 NOT_CONFIRMED, KEY_CHANGED = "not confirmed", "key changed"
+NO_TLS = "does not speak TLS"           # one that is "too old", or no grange: this is all that is known of it
 # Why a grange refused, as it says it (agent-grange's R5.42): a code under REASON beside the
 # words under "error", with each number the refusal speaks of in a field of its own. These
 # are the ones a statement or a view can get that agent-farm does something about; any
@@ -412,7 +413,10 @@ class _Connection(http.client.HTTPConnection):
     when the second is reached, and the grange there is never reported to. Here each address
     in turn gets an even share of what is left of the limit, which counts from before the name
     is looked up: the last gets all that remains, and one that fails at once (refused, no
-    route) costs the others nothing.
+    route) costs the others nothing. An address has failed too when what answers there does
+    not show the key held to in its share of the time. Nothing has been sent to it, so the
+    next is tried, and when none is left the call fails for what tells the most: another key,
+    then no encryption, then whatever went wrong last.
 
     `wire` is the socket underneath, for _request() to close: http.client is done with the
     connection before it has read the answer."""
@@ -425,25 +429,34 @@ class _Connection(http.client.HTTPConnection):
 
     def connect(self) -> None:
         found = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
-        failed: OSError | None = None
+        failed: Exception | None = None
         for n, (family, kind, proto, _, where) in enumerate(found):
-            left = self.until - time.monotonic()
-            if left <= 0:
-                raise TimeoutError
-            sock = socket.socket(family, kind, proto)
-            try:
-                sock.settimeout(left / (len(found) - n))
+            now = time.monotonic()
+            if now >= self.until:
+                failed = failed if isinstance(failed, grange_tls.Stopped) else TimeoutError()
+                break
+            share = (self.until - now) / (len(found) - n)
+            sock = None
+            try:                            # with IPv6 turned off, there is no making a socket for it either
+                sock = socket.socket(family, kind, proto)
+                sock.settimeout(share)
                 sock.connect(where)
-            except OSError as e:            # the last one's is the call's, as http.client has it
-                sock.close()
-                failed = e
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)     # as http.client sets it
+                except OSError:
+                    pass
+                self.sock = grange_tls.connect(sock, self.held, self.until, now + share)
+            except (OSError, grange_tls.Stopped) as e:
+                if sock is not None:
+                    sock.close()
+                other_key = isinstance(e, grange_tls.NotHeld)
+                if other_key and not self.held:     # nobody has confirmed one: the first shown is the one to ask about
+                    raise
+                if not isinstance(failed, grange_tls.Stopped) or \
+                        (other_key and not isinstance(failed, grange_tls.NotHeld)):
+                    failed = e
                 continue
             self.wire = sock
-            try:
-                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)     # as http.client sets it
-            except OSError:
-                pass
-            self.sock = grange_tls.connect(sock, self.held, self.until)
             return
         raise failed or OSError("no address to connect to")
 
@@ -548,7 +561,7 @@ def look(port: int, lead: Lead, limit: float | None = None, host: str = HOST, he
     said = _json(code, data, VIEW_MAX)
     if said is None:
         if code == 200:                 # whatever answers on that port, it is not saying what a grange says
-            return Reply(None, "an answer that is not a grange's")
+            return Reply(None, grange_tls.NOT_A_GRANGES)
         refusal = _said(data)
         if code == NOT_SIGNED:
             return _not_signed(lead, refusal, serial, _words(refusal) or problem, signed_at)
@@ -683,9 +696,9 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
     except grange_tls.NotHeld as e:
         lead.key_serial = None
         return Reply(None, str(e), found=KEY_CHANGED if e.held else NOT_CONFIRMED, shown=e.shown)
-    except grange_tls.NotEncrypted:
+    except grange_tls.NotEncrypted:         # a grange from before 1.5.0, or the port of something else
         lead.key_serial = None
-        return Reply(None, found="too old")
+        return Reply(None, NO_TLS, found="too old")
 
 
 def _put(port: int, lead: Lead, agents: list[dict], stands_s: float, limit: float | None, last: bool,
@@ -993,12 +1006,19 @@ class Reporter:
         longer the one reported to."""
         self.out = False
 
-    def stopped(self) -> None:
-        """A push has come back unsent: the grange is not held to the TLS key it showed, and
-        nothing goes to it until a person has seen to that. The list after that is the first
-        for it, which goes at once."""
-        self.out, self.sent = False, None
+    def unsent(self) -> None:
+        """A push has come back unsent: the grange showed another TLS key than the one it is held
+        to. When it is tried again is the caller's to say. What it took before may still stand
+        there, so what was sent is kept, for the empty list of next_push(None) to take back."""
+        self.dropped()
         self.moved()
+
+    def stopped(self) -> None:
+        """No key is confirmed for the grange, or the one that was has been forgotten: nothing
+        can be taken back there, and the list after this is the first for it, which goes at
+        once, or when a push that is still on its way has come back."""
+        self.moved()
+        self.sent = None
 
     def done(self, reply: Reply, now: float, port: int, host: str = HOST) -> None:
         self.out = False
@@ -1008,6 +1028,9 @@ class Reporter:
                 log.info("agent-grange %s took the statement", where)
             elif reply.kind == "not running":
                 log.info("no agent-grange %s; trying every %g s", where, RETRY_S)
+            elif reply.problem == NO_TLS:
+                log.warning("what answers %s %s, and is sent nothing: it is a grange older than agent-grange "
+                            "1.5.0, or that is not the grange's port", where, NO_TLS)
             elif said:                      # these say which lead agent, so the log has its own words
                 log.warning("agent-grange %s %s", where, said)
             elif reply.kind == "refused":   # in the grange's words, which can say it too: only its code
@@ -1047,6 +1070,9 @@ class Reporter:
                     f"not its port. {again}")
         if r.kind == "out of date":
             return f"On, but the grange takes nothing until make update brings it up to date. {again}"
+        if r.problem == NO_TLS:
+            return (f"On, but what answers {'on' if here else 'at'} {to} {NO_TLS}. Either it is a grange older than "
+                    f"agent-grange 1.5.0 (make update brings it up to date), or that is not the grange's port. {again}")
         if r.kind == "too old":
             return (f"On, but {grange} is older than agent-grange 1.5.0, the first whose port is "
                     f"encrypted (make update brings it up to date). {again}")
@@ -1062,7 +1088,9 @@ class Reporter:
             return f"On, but {grange} {r.problem}. {again}"
         if r.kind == "refused":
             return f"On, but the grange refused the statement ({r.code}: {r.problem}). {again}"
-        if here or r.problem == AHEAD:      # the grange answered: its port is open
+        answered = r.problem in (AHEAD, grange_tls.NOT_A_GRANGES, grange_tls.OTHER_EXCHANGE) \
+            or r.problem.startswith(grange_tls.FAILED)
+        if here or answered:                # and so its port is open
             return f"On, but the push to {to} failed ({r.problem}). {again}"
         return (f"On, but the push to {to} failed ({r.problem}). A grange on another computer has to "
                 f"have opened its port to this one. {again}")

@@ -5,6 +5,7 @@ not serve such a key: on Ubuntu 24.04, where CI runs them."""
 import datetime
 import functools
 import socket
+import tempfile
 import time
 from http.server import ThreadingHTTPServer
 
@@ -12,7 +13,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import mldsa
 from cryptography.x509.oid import NameOID
-from OpenSSL import SSL, crypto
+from OpenSSL import SSL
 
 import grange
 import grange_tls
@@ -38,9 +39,14 @@ class TlsKey:
     def context(self) -> SSL.Context:
         context = SSL.Context(SSL.TLS_SERVER_METHOD)
         context.set_min_proto_version(SSL.TLS1_3_VERSION)
-        context.use_certificate(self.certificate)
-        context.use_privatekey(crypto.load_privatekey(crypto.FILETYPE_PEM, self.key.private_bytes(
-            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())))
+        # From a file, both of them: pyOpenSSL does not know an ML-DSA key that is handed to it.
+        with tempfile.NamedTemporaryFile(suffix=".pem") as f:
+            f.write(self.key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+            f.write(self.certificate.public_bytes(serialization.Encoding.PEM))
+            f.flush()
+            context.use_certificate_file(f.name)
+            context.use_privatekey_file(f.name)
         return context
 
 
