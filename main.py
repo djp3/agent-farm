@@ -3365,6 +3365,10 @@ class AgentFarm(App):
         elif (why := self.grange_waiting_for()):
             self.notify(f"Reporting to agent-grange is on, but {why.removesuffix('.')} (s for Settings).",
                         markup=False, timeout=8)
+        elif not self._grange_held(self.grange_at):         # and _tell_of_fingerprint goes on from there
+            host, port = self.grange_at
+            self.notify(f"Reporting to agent-grange is on: asking {grange.the_grange(port, host)} for its "
+                        "fingerprint first.", markup=False, timeout=4)
         elif not (n := grange.report(self.instances, self.settings.grange_patterns, self.grange_owner())[1]):
             self.notify("Reporting to agent-grange, but no session matches a pattern that is on "
                         "(s for Settings).", markup=False, timeout=8)

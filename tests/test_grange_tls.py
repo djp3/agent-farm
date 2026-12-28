@@ -888,9 +888,14 @@ def test_turned_off_nothing_is_asked_and_turned_on_again_the_grange_shows_it_afr
         await pilot.pause(0.3)
         assert app.grange_fingerprint() is None and app.grange_words() == "Off: nothing is sent."
         g.server.key = new
+        app.clear_notifications()
         await pilot.press("g")
         await _until(pilot, lambda: app.grange_fingerprint() is not None)
         assert app.grange_fingerprint()[1] == new.hash and g.calls == []
+        assert [n.message for n in app._notifications] == [
+            f"Reporting to agent-grange is on: asking the grange on port {g.port} for its fingerprint first.",
+            "Reporting to agent-grange is on, but nothing is sent until you confirm the fingerprint that the grange "
+            f"on port {g.port} shows (s for Settings)."], "it does not say that sessions are reported"
 
     _run(app, steps)
 

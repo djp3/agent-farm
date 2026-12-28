@@ -1160,8 +1160,11 @@ def test_with_reporting_off_nothing_is_pushed(tmp_path, monkeypatch, grange_push
     _run(app, steps)
 
 
+CONFIRMED = {f"127.0.0.1:{grange.DEFAULT_PORT}": "sha256:" + "0" * 64}
+
+
 def test_g_turns_reporting_off_and_on_and_saves_it(tmp_path, monkeypatch, grange_pushes):
-    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat", grange_tls_keys=CONFIRMED)
 
     async def steps(app, pilot):
         await pilot.press("g")
