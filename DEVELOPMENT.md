@@ -135,6 +135,7 @@ and Linux, and would move behind the interface then:
 - `grange` reads gh's login from `~/.config/gh` (`GH_CONFIG_DIR` overrides it)
 - `codex_status_hook.record` and `codex_sessions` lock the events file with `fcntl`, and the
   latter waits on the app-server's pipe with `select`
+- `grange_tls.Encrypted` waits on the connection to a grange with `select.poll`
 
 ## Linux development
 
