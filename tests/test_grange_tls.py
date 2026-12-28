@@ -117,6 +117,54 @@ def test_a_grange_that_shows_another_key_than_the_one_confirmed_is_sent_nothing(
     assert _over(g) == 1 and g.calls == []
 
 
+def _two_addresses(monkeypatch, *ports):
+    """The system's lookup, stood in for: a name whose addresses lead to these ports here."""
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", port)) for port in ports])
+
+
+@pytest.mark.parametrize("first", ["says nothing", "shows another key", "speaks plain HTTP", "hangs up"])
+def test_a_name_whose_first_address_is_not_the_confirmed_grange_is_reached_at_its_second(
+        signed, answering, monkeypatch, first):
+    g, sent = signed(), []
+    if first == "shows another key":
+        port = signed(tls=TlsKey()).port
+    else:
+        def serving(sock, got):
+            got.append(sock.recv(65536))
+            if first == "says nothing":
+                time.sleep(1.5)
+            elif first == "speaks plain HTTP":
+                sock.sendall(b"HTTP/1.0 400 Bad Request\r\n\r\n")
+        port, sent = answering(serving)
+    _two_addresses(monkeypatch, port, g.port)
+    began = time.monotonic()
+    assert PUT(g.port, lead(), AGENTS, limit=1.0, host="two.example", held=HELD) == grange.Reply(204)
+    assert time.monotonic() - began < 2 * 1.0, "two calls, each inside its limit"
+    assert g.statements[0]["agents"] == AGENTS
+    assert all(b"PUT" not in part and b"Grange-" not in part for part in sent), "the start of a handshake, and no more"
+
+
+def test_a_name_none_of_whose_addresses_is_the_confirmed_grange_says_what_tells_the_most(signed, answering, monkeypatch):
+    a, b = signed(tls=TlsKey()), signed(tls=TlsKey())
+    web, _ = answering(lambda sock, got: sock.sendall(b"HTTP/1.0 400 Bad Request\r\n\r\n"))
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        nothing = s.getsockname()[1]                     # and nobody listens there
+
+    def said(*ports, held=HELD):
+        _two_addresses(monkeypatch, *ports)
+        r = PUT(ports[0], lead(), AGENTS, host="two.example", held=held)
+        return r.kind, r.shown
+
+    assert said(a.port, b.port) == said(web, a.port) == said(a.port, web) == said(a.port, nothing) \
+        == ("key changed", a.server.key.hash)
+    assert said(web, nothing) == said(nothing, web) == ("too old", "")
+    over = _over(b)
+    assert said(a.port, b.port, held="") == ("not confirmed", a.server.key.hash)
+    assert b.server.over == over, "with none confirmed, the first one shown is the one to ask about"
+
+
 def test_every_connection_is_held_to_the_key_and_not_the_first_alone(signed):
     """Something else answers at the address between asking what the grange holds and the put."""
     new = TlsKey()

@@ -412,7 +412,10 @@ class _Connection(http.client.HTTPConnection):
     when the second is reached, and the grange there is never reported to. Here each address
     in turn gets an even share of what is left of the limit, which counts from before the name
     is looked up: the last gets all that remains, and one that fails at once (refused, no
-    route) costs the others nothing.
+    route) costs the others nothing. An address has failed too when what answers there does
+    not show the key held to in its share of the time. Nothing has been sent to it, so the
+    next is tried, and when none is left the call fails for what tells the most: another key,
+    then no encryption, then whatever went wrong last.
 
     `wire` is the socket underneath, for _request() to close: http.client is done with the
     connection before it has read the answer."""
@@ -425,27 +428,34 @@ class _Connection(http.client.HTTPConnection):
 
     def connect(self) -> None:
         found = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
-        failed: OSError | None = None
+        failed: Exception | None = None
         for n, (family, kind, proto, _, where) in enumerate(found):
-            left = self.until - time.monotonic()
-            if left <= 0:
-                raise TimeoutError
+            now = time.monotonic()
+            if now >= self.until:
+                failed = failed if isinstance(failed, grange_tls.Stopped) else TimeoutError()
+                break
+            share = (self.until - now) / (len(found) - n)
             sock = None
             try:                            # with IPv6 turned off, there is no making a socket for it either
                 sock = socket.socket(family, kind, proto)
-                sock.settimeout(left / (len(found) - n))
+                sock.settimeout(share)
                 sock.connect(where)
-            except OSError as e:            # the last one's is the call's, as http.client has it
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)     # as http.client sets it
+                except OSError:
+                    pass
+                self.sock = grange_tls.connect(sock, self.held, self.until, now + share)
+            except (OSError, grange_tls.Stopped) as e:
                 if sock is not None:
                     sock.close()
-                failed = e
+                other_key = isinstance(e, grange_tls.NotHeld)
+                if other_key and not self.held:     # nobody has confirmed one: the first shown is the one to ask about
+                    raise
+                if not isinstance(failed, grange_tls.Stopped) or \
+                        (other_key and not isinstance(failed, grange_tls.NotHeld)):
+                    failed = e
                 continue
             self.wire = sock
-            try:
-                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)     # as http.client sets it
-            except OSError:
-                pass
-            self.sock = grange_tls.connect(sock, self.held, self.until)
             return
         raise failed or OSError("no address to connect to")
 
