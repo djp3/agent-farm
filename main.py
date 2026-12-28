@@ -2468,6 +2468,7 @@ OUT_OF_SIGHT, IN_SIGHT = "f34", "f35"
 
 class AgentFarm(App):
     TITLE = "agent-farm"        # names exported screenshots (SVG title, file name); the window title is title_for's
+    TELL_S = 12                 # how long the notice of a fingerprint to see to stays (_tell_of_fingerprint)
     CSS = """
     Screen { layout: vertical; }
     #body { height: 1fr; }
@@ -2553,6 +2554,8 @@ class AgentFarm(App):
         # it is held to its own or has not been asked. While there is one nothing is sent.
         self._grange_shown = ""
         self._grange_look_at = 0.0                # when one held to another key is looked at again (monotonic)
+        self._grange_told_until = 0.0             # when the notice of a fingerprint to see to goes (monotonic)
+        self._grange_untold = False               # it came or went with the window out of sight
         # When reporting was on and how the grange answered, for the band under agents at work.
         self.grange_history = grange.History(Settings.path().with_name("grange-history.json"))
         self._farm_bins: list[tuple[float, float]] | None = None    # the hours agents at work last drew
@@ -2758,7 +2761,10 @@ class AgentFarm(App):
             return
         self.in_sight = in_sight
         if not in_sight:
+            self._grange_untold |= time.monotonic() < self._grange_told_until
             return
+        if self._grange_untold and time.monotonic() >= self._grange_told_until:
+            self._tell_of_fingerprint()
         if self.last_snapshot_at:
             self.apply_snapshot(list(self.instances))
         self.render_usage()
@@ -3609,9 +3615,21 @@ class AgentFarm(App):
         self.render_grange()
         if isinstance(self.screen, SettingsScreen):
             self.screen._show_grange_status()
-        elif (why := self.grange_waiting_for()) and self.settings.grange_report:
+        else:
+            self._tell_of_fingerprint()
+
+    def _tell_of_fingerprint(self) -> None:
+        """Say that nothing is sent until a person has seen to the fingerprint a grange showed.
+        On the main screen nothing else need say it, so with the window out of sight it waits
+        for see(), which also says it again when the window went out of sight before it was
+        over. Settings has it in the panel."""
+        self._grange_untold = not self.in_sight
+        if not self.in_sight or self.grange_fingerprint() is None or isinstance(self.screen, SettingsScreen):
+            return
+        if (why := self.grange_waiting_for()):
+            self._grange_told_until = time.monotonic() + self.TELL_S
             self.notify(f"Reporting to agent-grange is on, but {why.removesuffix('.')} (s for Settings).",
-                        markup=False, timeout=12)
+                        markup=False, timeout=self.TELL_S)
 
     def action_toggle_detail(self) -> None:
         detail = self.query_one("#detail")

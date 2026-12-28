@@ -513,6 +513,61 @@ def test_when_the_confirmed_grange_is_back_the_sessions_go_again_by_themselves(s
     assert sum("is not the one confirmed" in r.getMessage() for r in caplog.records) == 1
 
 
+def _told(app):
+    return [n.message for n in app._notifications if "fingerprint" in n.message]
+
+
+def test_a_fingerprint_to_see_to_is_told_when_the_window_is_back_in_sight(signed, farm, monkeypatch):
+    """On the main screen that notice is all that says so."""
+    monkeypatch.setattr(main.AgentFarm, "TELL_S", 0.6)
+    g = signed()
+    app, _ = farm(g)
+
+    async def steps(app, pilot):
+        app.see(False)
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        await pilot.pause(0.8)
+        assert _told(app) == []
+        app.see(True)                                    # it came out of sight
+        await pilot.pause(0.1)
+        assert len(_told(app)) == 1
+        app.see(False)                                   # and goes before it is over
+        app.see(True)
+        await pilot.pause(0.1)
+        assert len(_told(app)) == 1, "it is still there, and not said twice"
+        app.see(False)
+        await pilot.pause(0.8)
+        assert _told(app) == []
+        app.see(True)
+        await pilot.pause(0.1)
+        assert len(_told(app)) == 1
+        await pilot.pause(0.8)                           # seen for as long as it stays: enough
+        app.see(False)
+        app.see(True)
+        await pilot.pause(0.1)
+        assert _told(app) == []
+
+    _run(app, steps)
+
+
+def test_a_fingerprint_seen_to_out_of_sight_is_not_told_of(signed, farm, monkeypatch):
+    monkeypatch.setattr(grange, "RETRY_S", 0.3)
+    g = signed(tls=TlsKey())
+    app, _ = farm(g, grange_tls_keys={f"127.0.0.1:{g.port}": HELD})
+
+    async def steps(app, pilot):
+        app.see(False)
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        g.server.key = TLS                               # the confirmed one is back before anyone looks
+        await _until(pilot, lambda: g.statements)
+        await _until(pilot, lambda: app.grange_fingerprint() is None)
+        app.see(True)
+        await pilot.pause(0.1)
+        assert _told(app) == []
+
+    _run(app, steps)
+
+
 def test_a_grange_that_showed_another_key_and_then_went_is_said_to_be_gone(signed, farm, monkeypatch):
     monkeypatch.setattr(grange, "RETRY_S", 0.5)
     g = signed(tls=TlsKey())
