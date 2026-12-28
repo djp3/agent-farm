@@ -21,7 +21,9 @@ strings of a session leave the machine. The account is the user's GitHub login, 
 state are the session's as the monitor shows them. report() picks the agents on the UI thread
 (reported() needs its timer there), Reporter decides when a push is due, and put_statement()
 signs and sends it from a worker thread, after look() has asked the grange which key it
-remembers for the lead agent.
+remembers for the lead agent. A key file that came with its entry file (grange_key.py) is
+signed under the group and the key serial the entry gives (Lead), and one whose entry says
+it is another agent's key signs nothing (fitting()).
 
 Every call is signed, the two that only read as well as the put (_ask(); section 5.7 of
 agent-grange's requirements for 1.4.0): a grange whose port can be reached from other
@@ -624,12 +626,20 @@ class Lead:
     has said of them. One push is out at a time (Reporter), on its worker thread; the statement
     on the way out, when agent-farm quits, is signed on the thread that draws, and a push may
     be out just then. So a serial is chosen and signed under `_lock`, as one step, and once
-    the last statement is signed (`left`) nothing else is: see put_statement()."""
+    the last statement is signed (`left`) nothing else is: see put_statement().
+
+    A key that came with its entry file (Key.entry) is a key for the group that entry gives,
+    under the serial it gives: the group is the entry's, whatever was passed, and the first
+    call is signed with that serial. fitting() has turned away a key whose entry names
+    another agent than `lead_agent`. A grange still says which serial it remembers."""
 
     def __init__(self, group: str, lead_agent: str, key: grange_key.Key) -> None:
-        self.group, self.lead_agent, self.key = group, lead_agent, key
+        entry = key.entry
+        self.group, self.lead_agent, self.key = (entry.group if entry else group), lead_agent, key
         self.key_serial: int | None = None      # of the key's entry, once the grange has been asked
-        self.call_serial = FIRST_KEY_SERIAL     # what a call is signed with meanwhile: the last a grange named
+        # What a call is signed with meanwhile: the last a grange named, and before it has named
+        # any, the entry file's, or a first key's when there is no entry file.
+        self.call_serial = entry.key_serial if entry else FIRST_KEY_SERIAL
         self.last_serial = 0                    # the statement serial last signed
         self.left = False                       # the statement on the way out is signed: no other is
         self._lock = threading.Lock()
@@ -785,7 +795,8 @@ def open_key(path: Path, typed: str = "", kept=None) -> tuple[grange_key.Key | N
     that one (it returns the forms it may come back in, as Desktop.read_secret does) and is
     called only when the file turns out to need a passphrase that `typed` isn't, so a file
     that is missing, or has none, never has the store asked. Reading the store and opening the
-    file can each take a while: never on the thread that draws."""
+    file can each take a while: never on the thread that draws. The key comes with what the
+    entry file beside it says of it, when there is one (Key.entry); fitting() holds it to that."""
     try:
         return grange_key.load(path, typed), None
     except grange_key.KeyProblem as e:
@@ -797,6 +808,16 @@ def open_key(path: Path, typed: str = "", kept=None) -> tuple[grange_key.Key | N
             except grange_key.KeyProblem as e:
                 problem = e
     return None, problem
+
+
+def fitting(key: grange_key.Key | None, problem: grange_key.KeyProblem | None, group: str = "",
+            lead_agent: str = "") -> tuple[grange_key.Key | None, grange_key.KeyProblem | None]:
+    """open_key()'s answer, with a key that opened held to its entry file (grange_key.misfit):
+    a read-only agent's key, or the key of another lead agent or group than `lead_agent` and
+    `group` say, is (None, why not), before anything is signed with it or its passphrase is
+    kept. A key with no entry file, and an answer that is already why not, pass as they are."""
+    misfit = grange_key.misfit(key, group, lead_agent) if key is not None else None
+    return (None, misfit) if misfit is not None else (key, problem)
 
 
 def shown_path(path: Path | str) -> str:

@@ -1922,6 +1922,7 @@ class SettingsScreen(Screen):
         self._owner_note: Text | None = None
         self._place_note: Text | None = None         # why the grange's address or port typed was not saved
         self._lead_note: Text | None = None          # why the lead agent id typed was not saved
+        self._entry_gave = ""                        # the lead agent id filled in from the key's entry file
         self._key_note: Text | None = None           # why the key file's place typed was not saved
         self._pass_note: Text | None = None          # how the passphrase typed went
         self._pass_note_timer = None
@@ -2013,7 +2014,22 @@ class SettingsScreen(Screen):
         words = getattr(self.app, "grange_words", None)
         said = (self._place_note or self._owner_note or self._lead_note or self._key_note or self._pass_note
                 or Text(words() if words else "", style="dim"))
-        line.update(Text("\n").join([said, *(Text(more, style="dim") for more in self._place_words())]))
+        more = [*self._entry_words(), *self._place_words()]
+        line.update(Text("\n").join([said, *(Text(words, style="dim") for words in more)]))
+
+    def _entry_words(self) -> list[str]:
+        """What the status line says, under how reporting goes, of the key's entry file: that
+        the lead agent id above was filled in from it, while that is still the id; and that
+        it gives another group than the settings do, since the sessions then go to a group
+        that nothing else on this screen names. An entry file that only agrees with the
+        settings is not spoken of."""
+        out = []
+        if self._entry_gave and self._entry_gave == self.settings.grange_lead_agent:
+            out.append(f"The lead agent id {self._entry_gave} is from the entry file beside the key file.")
+        lead = getattr(self.app, "grange_lead", None)
+        if lead is not None and lead.group != self.settings.grange_group:
+            out.append(f"The key's entry file says it is a key for the group {lead.group}, so the sessions go there.")
+        return out
 
     def _place_words(self) -> list[str]:
         """What the status line says under how reporting goes, about where the grange is: that
@@ -2137,6 +2153,28 @@ class SettingsScreen(Screen):
                 self._say_passphrase(None)              # how one went was said of the file before
             if not named:
                 box.value = self._usual_key_file()
+            elif not s.grange_lead_agent:               # the entry files beside it may say whose key it is
+                find = getattr(self.app, "find_grange_lead", None)
+                if find is not None:
+                    find(named)
+        self._show_grange_status()
+
+    def lead_found(self, named: str, who: str) -> None:
+        """The app's answer to a key file named while no lead agent id was given: the id that
+        the entry files beside it give (grange_key.named_by). It is filled in and saved as if
+        typed, and the status says where it came from (_entry_words). Not when an id has been
+        given since, or another file named: the answer is about the file as it was asked."""
+        s = self.settings
+        try:
+            box = self.query_one("#grange-lead", Input)
+        except NoMatches:                      # closing
+            return
+        if s.grange_lead_agent or s.grange_key_file != named or box.value.strip():
+            return
+        s.grange_lead_agent = self._entry_gave = who
+        box.value = who
+        self._changed()
+        self._lead_note = None
         self._show_grange_status()
 
     def _commit_passphrase(self) -> None:
@@ -3239,17 +3277,36 @@ class AgentFarm(App):
         """Open the lead agent's key file when it is not open: at the first tick with reporting
         on, when the settings name another lead agent or file, and every RETRY_S while there
         is no file there or not one that can be used, so that a file put in place is found. A
-        file that needs a passphrase it was not given waits for one (try_grange_passphrase)."""
+        file that needs a passphrase it was not given waits for one (try_grange_passphrase),
+        and a key that its entry file says is not the one wanted waits for the settings to
+        name another id or file (grange_key.MISFITS): opening it again would come to the same."""
         wanted = self._grange_wanted()
         if wanted != self._grange_key_for:
             self._grange_key_for, self.grange_lead, self.grange_key_problem = wanted, None, None
             self._grange_key_again = now
         problem = self.grange_key_problem
         if self.grange_lead is not None or self._grange_key_busy or now < self._grange_key_again \
-                or (problem is not None and problem.kind in ("locked", "wrong passphrase")):
+                or (problem is not None and problem.kind in ("locked", "wrong passphrase", *grange_key.MISFITS)):
             return
         self._grange_key_busy, self._grange_key_again = True, now + grange.RETRY_S
         self.open_grange_key(wanted, self._grange_passphrase)
+
+    @work(thread=True, group="grange-entry", description="reading the entry files beside the agent-grange key file")
+    def find_grange_lead(self, named: str) -> None:
+        """A key file was named in Settings while no lead agent id was given: read the entry
+        files beside it, which are no secret and need no passphrase, for the id they give.
+        The settings panel hears it (lead_found) when there is one."""
+        try:
+            path = grange_key.key_file("", "", named)
+            who = grange_key.named_by(grange_key.entries_beside(path), path.name)
+        except Exception:                  # neither raises; this is a bug
+            log.exception("reading the entry files beside the agent-grange key file failed")
+            who = ""
+        self._on_ui(self._grange_lead_found, named, who)
+
+    def _grange_lead_found(self, named: str, who: str) -> None:
+        if who and isinstance(self.screen, SettingsScreen):
+            self.screen.lead_found(named, who)
 
     def try_grange_passphrase(self, typed: str) -> None:
         """A passphrase typed in Settings: try the key file with it, whether or not reporting
@@ -3263,7 +3320,8 @@ class AgentFarm(App):
         group, lead_agent, named = wanted
         here, kept = desktop.current(), ""
         try:
-            key, problem = grange.open_key(grange_key.key_file(group, lead_agent, named), typed)
+            key, problem = grange.fitting(*grange.open_key(grange_key.key_file(group, lead_agent, named), typed),
+                                          group, lead_agent)
             if key is not None and here.secret_store:
                 kept = here.keep_secret(grange.secret_name(group, lead_agent), typed)
         except Exception as e:             # neither raises; this is a bug
@@ -3278,6 +3336,14 @@ class AgentFarm(App):
         if key is None:
             words = ("That passphrase does not open the key file." if problem.kind == "wrong passphrase"
                      else "Nothing was kept: " + grange.not_ready("-", wanted[1], grange_key.key_file(*wanted), problem))
+            if problem.kind in grange_key.MISFITS:
+                # It opened the file, and the entry file beside it says the key is not the one
+                # wanted. That is what the status goes on saying, not that a passphrase is
+                # needed; the passphrase is not held, and is asked for again once the
+                # settings name the right id or file.
+                if self.grange_key_problem is None or self.grange_key_problem.kind != problem.kind:
+                    log.warning("the agent-grange key file cannot be used (%s)", problem.kind)
+                self._grange_key_for, self.grange_lead, self.grange_key_problem = wanted, None, problem
         else:
             # Held for this run as well, so the key opens again without the store being asked.
             self._grange_passphrase = typed
@@ -3299,9 +3365,9 @@ class AgentFarm(App):
     def open_grange_key(self, wanted: tuple[str, str, str], typed: str) -> None:
         group, lead_agent, named = wanted
         try:
-            key, problem = grange.open_key(
+            key, problem = grange.fitting(*grange.open_key(
                 grange_key.key_file(group, lead_agent, named), typed,
-                lambda: desktop.current().read_secret(grange.secret_name(group, lead_agent))[0])
+                lambda: desktop.current().read_secret(grange.secret_name(group, lead_agent))[0]), group, lead_agent)
         except Exception as e:             # open_key answers rather than raises; this is a bug
             log.exception("opening the agent-grange key file failed")
             key, problem = None, grange_key.KeyProblem("unreadable", type(e).__name__)

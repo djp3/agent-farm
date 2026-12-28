@@ -327,14 +327,24 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
   - **The lead agent id**: the name this computer's sessions go under on the boards, which
     is the name its key was made for (lowercase letters, digits and hyphens). Your group's
     super user picks it when making the key, with `make new-key` in agent-grange, and sends
-    you the key file and its passphrase. Each computer that runs agent-farm needs an id and a
-    key of its own: two under one id would keep replacing each other's lists.
+    you the key file, its entry file and its passphrase. Each computer that runs agent-farm
+    needs an id and a key of its own: two under one id would keep replacing each other's
+    lists. You can leave the field empty and name the key file instead: the id is filled in
+    from the entry file beside it.
   - **The key file**: its field starts out with
     `~/agent-grange-keys/<group>/<id>/<id>-private.pem`, which is where `make new-key` leaves
     the file for that id. Put the file there, or type where it is before you give the
     passphrase: a whole path, beginning with `/` or `~` (Enter saves it). Emptied, the field
     goes back to the usual place. The group is `default` unless `grange_group` in the
     settings file says otherwise. agent-farm only reads the file.
+  - **The entry file**: `make new-key` leaves `<id>-entry-<serial>.json` beside the key file.
+    It is no secret, and it says what the key is: its group, the lead agent it was made for,
+    and its key serial. Keep it in the same folder as the key file and agent-farm reads it
+    once the key is open. The group and the serial are then the entry file's. A key the
+    entry file says is another lead agent's than the id above, a read-only agent's, or a key
+    for another group than `grange_group` names, signs nothing, and the line under the
+    fields says which. With no entry file there, agent-farm goes by the id and the group
+    you gave and asks the grange for the serial, as it did before there was one.
   - **The key file's passphrase**: type it once and press Enter. agent-farm tries the key
     file with it, and when it opens, keeps it in your Keychain on the Mac, or in your
     desktop's keyring on Linux (through `secret-tool`, from the `libsecret-tools` package),
@@ -347,9 +357,10 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
     drawn from the pattern itself, so `proj-\d+-pr-\d+` shows names like `proj-5-pr-13`.
   - **How it is going**, under the fields and in the fleet line's tooltip: how many sessions
     the grange accepted and when, or what is in the way. On this computer that can be no
-    lead agent id, no key file where it was looked for, or a key file that needs its
-    passphrase. On the grange's side: none is running (`make up` in agent-grange starts
-    it), or nothing answers at the address you gave;
+    lead agent id, no key file where it was looked for, a key file that needs its
+    passphrase, or a key that its entry file says is not this lead agent's. On the grange's
+    side: none is running (`make up` in agent-grange starts it), or nothing answers at the
+    address you gave;
     it is out of date, or older than 1.2.0 (`make update`); it does not carry your
     group; it remembers no key for this computer yet, which your super user sends with
     `make new-key` or `make reload-key`; it remembers another key than the one in your
@@ -613,7 +624,9 @@ statement, which is the list
 (`{"github_account", "agent_name", "state"}` for each session) with the lead agent's id, its
 group, two serial numbers and the time it expires, and an ML-DSA-44 signature over all of
 that. Before the first, agent-farm asks the grange which key it remembers for the lead agent
-(`GET /v1/mesh/gossip`), and signs nothing with a key file that is not that key. Each
+(`GET /v1/mesh/gossip`), and signs nothing with a key file that is not that key. The entry
+file beside the key file says under which group and key serial to sign; agent-farm cannot
+check the super user's signature on it, and the grange, which can, still decides. Each
 request carries a signature of its own too, in six `Grange-` headers: the same key's, over
 the method, the path, the time and a hash of the body. With the grange on your own
 computer the requests never leave it. agent-grange carries the statement to the rest of the
