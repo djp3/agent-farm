@@ -5,8 +5,10 @@ left behind. Made-up names and addresses only. No test here reaches another comp
 app's pushes are conftest's, and the calls that are real go to a grange of our own on this
 one, by its name or its IPv6 address."""
 import asyncio
+import errno
 import json
 import logging
+import os
 import socket
 import threading
 import time
@@ -171,6 +173,27 @@ def test_a_name_found_inside_the_limit_gets_its_call(monkeypatch, signed):
     _found_after(monkeypatch, "barn.example", 0.2)
     assert REAL_PUT(g.port, lead(), AGENTS, limit=2.0, host="barn.example") == grange.Reply(204)
     assert g.routes() == ["GET /v1/mesh/gossip", "PUT /v1/statement"] and g.statements[0]["agents"] == AGENTS
+
+
+def test_with_ipv6_turned_off_a_name_that_has_such_an_address_too_is_reached_by_its_other(monkeypatch, signed):
+    """The system refuses to make a socket for it, before there is anything to connect."""
+    g, real = signed(), socket.socket
+
+    class NoIPv6(real):
+        def __init__(self, family=-1, *args, **kwargs):
+            if family == socket.AF_INET6:
+                raise OSError(errno.EAFNOSUPPORT, os.strerror(errno.EAFNOSUPPORT))
+            super().__init__(family, *args, **kwargs)
+
+    six = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", g.port, 0, 0))
+    four = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", g.port))
+    found = [six, four]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: found)
+    monkeypatch.setattr(socket, "socket", NoIPv6)
+    assert REAL_PUT(g.port, lead(), AGENTS, host="barn.example") == grange.Reply(204)
+    found.remove(four)                                   # and with no other, that is what went wrong
+    reply = REAL_PUT(g.port, lead(), AGENTS, host="barn.example")
+    assert reply == grange.Reply(None, os.strerror(errno.EAFNOSUPPORT))
 
 
 DEAD = "192.0.2.1"                  # an address kept for examples: nothing is ever sent to it here

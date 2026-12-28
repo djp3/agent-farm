@@ -430,12 +430,14 @@ class _Connection(http.client.HTTPConnection):
             left = self.until - time.monotonic()
             if left <= 0:
                 raise TimeoutError
-            sock = socket.socket(family, kind, proto)
-            try:
+            sock = None
+            try:                            # with IPv6 turned off, there is no making a socket for it either
+                sock = socket.socket(family, kind, proto)
                 sock.settimeout(left / (len(found) - n))
                 sock.connect(where)
             except OSError as e:            # the last one's is the call's, as http.client has it
-                sock.close()
+                if sock is not None:
+                    sock.close()
                 failed = e
                 continue
             self.wire = sock
