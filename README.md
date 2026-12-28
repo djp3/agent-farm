@@ -329,8 +329,10 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
     computer, with the one its user sent you, and press the button if they are the same.
     agent-farm keeps it for that address and port and does not ask again. A grange that shows
     another one later is sent nothing, and both are shown: it has a new key (`make new-tls-key`
-    makes one, and so does a lost volume), or something else answers there. When you know that
-    the key is new, forget the old one with the button there, and confirm the new one.
+    makes one, and so does a lost volume), or something else answers there. agent-farm looks
+    again every 20 seconds, sending nothing, and reports again once the confirmed one is back.
+    When you know that the key is new, forget the old one with the button there, and confirm
+    the new one.
   - **Your GitHub login**: the one `gh` is signed in with on github.com, or the one you type
     (Enter saves it). With neither, nothing is sent.
   - **The lead agent id**: the name this computer's sessions go under on the boards, which
@@ -375,8 +377,8 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
     group; it remembers no key for this computer yet, which your super user sends with
     `make new-key` or `make reload-key`; it remembers another key than the one in your
     key file; or its clock and this computer's differ, by how much. agent-farm keeps trying
-    every 20 seconds, except that a grange whose fingerprint waits for you is not asked again
-    until you have seen to it, or turned reporting off and on.
+    every 20 seconds, except that a grange whose fingerprint nobody has confirmed is not asked
+    again until you have seen to it, or turned reporting off and on.
 
   #### A grange somewhere else
 

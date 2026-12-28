@@ -994,8 +994,8 @@ class Reporter:
         self.out = False
 
     def stopped(self) -> None:
-        """A push has come back unsent: the grange is not held to the TLS key it showed, and
-        nothing goes to it until a person has seen to that. The list after that is the first
+        """A push has come back unsent: the grange is not held to the TLS key it showed. Whether
+        and when it is tried again is the caller's to say; the list that goes then is the first
         for it, which goes at once."""
         self.out, self.sent = False, None
         self.moved()

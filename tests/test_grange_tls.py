@@ -477,6 +477,56 @@ def test_settings_closed_just_after_a_confirm_leaves_the_mouse_to_the_monitor(si
     _run(app, steps)
 
 
+def test_when_the_confirmed_grange_is_back_the_sessions_go_again_by_themselves(signed, farm, monkeypatch, caplog):
+    """An SSH tunnel that led to the wrong computer for a while, say. Looking again sends nothing."""
+    monkeypatch.setattr(grange, "RETRY_S", 1.2)
+    caplog.set_level(logging.INFO, "agent_farm")
+    g, other = signed(), TlsKey()
+    app, p = farm(g, grange_tls_keys={f"127.0.0.1:{g.port}": HELD})
+    name = "proj-12 fix tests"
+    app.collector.snapshot = lambda: [Instance(pid=101, session_id="s1", name=name, status="busy")]
+
+    async def steps(app, pilot):
+        nonlocal name
+        await _until(pilot, lambda: g.statements)
+        g.server.key, name = other, "proj-13 other"
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        calls, over = len(g.calls), g.server.over
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        assert "It looks again every 1.2 s, and reports again once the confirmed one is back." in _asked(app)[0]
+        await _until(pilot, lambda: g.server.over >= over + 2)
+        assert g.server.over <= over + 3, "on its schedule, and not with every snapshot"
+        assert len(g.calls) == calls and _asked(app)[1] == ["grange-forget"]
+        assert len(app._notifications) == 1, "the same key shown again is no news"
+        g.server.key = TLS
+        await _until(pilot, lambda: len(g.statements) == 2)
+        await _until(pilot, lambda: _asked(app) is None)
+        assert _status(app).startswith("On: 1 session signed and sent")
+        assert json.loads(p.read_text())["grange_tls_keys"] == {f"127.0.0.1:{g.port}": HELD}
+        assert app.mouse_captured is not None, "a click on its way to Forget is not for what came up there"
+        await pilot.pause(1.2)
+        assert app.mouse_captured is None
+
+    _run(app, steps)
+    assert [s["agents"][0]["agent_name"] for s in g.statements[:2]] == ["proj-12 fix tests", "proj-13 other"]
+    assert sum("is not the one confirmed" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_a_grange_that_showed_another_key_and_then_went_is_said_to_be_gone(signed, farm, monkeypatch):
+    monkeypatch.setattr(grange, "RETRY_S", 0.5)
+    g = signed(tls=TlsKey())
+    app, _ = farm(g, grange_tls_keys={f"127.0.0.1:{g.port}": HELD})
+
+    async def steps(app, pilot):
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        g.close()
+        await _until(pilot, lambda: app.grange_fingerprint() is None)
+        assert app.grange_words().startswith(f"On, but no agent-grange is running on port {g.port}")
+
+    _run(app, steps)
+
+
 def test_each_grange_is_asked_about_by_itself_and_one_confirmed_stays_so(signed, farm):
     a, b = signed(), signed(tls=TlsKey())
     app, p = farm(a, grange_tls_keys={f"127.0.0.1:{a.port}": HELD})
