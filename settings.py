@@ -63,6 +63,9 @@ class Settings:
     # The lead agent these sessions go under, and its group: the names the group's super user
     # made this computer's key for (make new-key in agent-grange). "" sends nothing. The id and
     # the key file's path can hold a person's name, so they stay out of repr() like the login.
+    # The entry file beside the key file says both as well (grange_key.misfit): the id here has
+    # to be the one it gives, and so has a group here that is not the default one; a group
+    # left at the default is the entry file's.
     grange_lead_agent: str = field(default="", repr=False)
     grange_group: str = grange_key.DEFAULT_GROUP
     # The key file; "" looks where make new-key leaves one (grange_key.key_file). Its

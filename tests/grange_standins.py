@@ -1,5 +1,5 @@
-"""A grange of agent-grange 1.4.0 of our own, for the tests of what agent-farm sends one: it
-checks every call's signature as the draft of that release's requirements says a grange does
+"""A grange of agent-grange 1.3.0 of our own, for the tests of what agent-farm sends one: it
+checks every call's signature as that release's requirements say a grange does
 (section 5.7), from the text it builds itself out of the request as it arrived. Beside it,
 the key made for the tests and the lead agent it is the key of. Made-up names only."""
 import base64
@@ -43,7 +43,7 @@ def verifies(public: str, sig_b64: str, text: bytes) -> bool:
 
 
 class Signed:
-    """A grange of 1.4.0 of our own on a free port. Before it looks at what a call asks it
+    """A grange of 1.3.0 of our own on a free port. Before it looks at what a call asks it
     checks the call's signature, in the order of R5.46, and refuses with 401 and a code:
     the six headers, each once and well formed; the group; the key entry it remembers for
     the lead agent, mira-barn's alone, and its serial; the signature, over the nine lines of
@@ -55,7 +55,7 @@ class Signed:
     (its clock against this computer's). `calls` keeps each call as it arrived, `refused`
     the code of each refusal, and `statements` the statements it took. `before`, when given,
     is called with the number of the call about to be checked. `checks=False` makes it a
-    grange of 1.3.0, which passes the six headers over. `bind` is the address it listens on,
+    grange of 1.2.0, which passes the six headers over. `bind` is the address it listens on,
     this computer's own in IPv4 unless another is given."""
 
     def __init__(self, *, group="default", key_serial=1, public=None, proto=5, view=None, before=None, checks=True,

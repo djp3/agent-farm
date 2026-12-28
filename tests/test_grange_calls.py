@@ -1,6 +1,6 @@
-"""Every call to a grange is signed, the ones that only read as well: what a grange of 1.4.0
-asks, as the draft of its requirements has it (section 5.7, R5.44 to R5.46). The grange here
-is one of our own on a free port, which checks each call as that draft says a grange does,
+"""Every call to a grange is signed, the ones that only read as well: what a grange of 1.3.0
+asks, as its requirements have it (section 5.7, R5.44 to R5.46). The grange here is one of
+our own on a free port, which checks each call as those requirements say a grange does,
 from the text it builds itself out of the request as it arrived. Made-up names only, and
 the key made for the tests; nothing here reaches a real grange."""
 import base64
@@ -73,8 +73,8 @@ def test_the_signature_is_for_that_one_call_and_no_other(signed):
     assert not verifies(OTHER_KEY, read["Grange-Signature"], text(read, "GET", read_target, b""))
 
 
-def test_a_grange_of_1_3_0_passes_the_signature_over_and_answers_as_it_did(signed):
-    g = signed(checks=False, proto=4, key_serial=3)
+def test_a_grange_of_1_2_0_passes_the_signature_over_and_answers_as_it_did(signed):
+    g = signed(checks=False, proto=3, key_serial=3)
     who = lead()
     assert REAL_PUT(g.port, who, AGENTS).kind == "accepted"
     assert g.routes() == ["GET /v1/mesh/gossip", "PUT /v1/statement"] and g.statements[0]["key_serial"] == 3
