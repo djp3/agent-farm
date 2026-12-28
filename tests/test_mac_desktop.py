@@ -229,6 +229,19 @@ def test_focus_without_a_connection_or_it2_says_so(monkeypatch):
     assert m.focus("S-1", "label") == (False, "iTerm2 is not connected")
 
 
+def test_told_to_leave_iterm2_alone_it_is_asked_for_no_pass_though_it_runs(monkeypatch):
+    """What tests/test_grange_core.py tells the whole program, which conftest does not reach."""
+    table = [Proc(os.getpid(), os.getppid(), "python"), Proc(2, 1, "iTerm2")]      # without us it is not believed
+    monkeypatch.setattr(mac_desktop, "read_process_table", lambda: table)
+    assert mac_desktop.iterm_running()
+    monkeypatch.setenv("AGENT_FARM_ITERM2", "off")
+    assert not mac_desktop.iterm_running()
+    monkeypatch.setattr(ITerm2Map, "_connect", lambda self: pytest.fail("it was connected to"))
+    follower = ITerm2Map()
+    follower.refresh_once()
+    assert follower.by_tty == {}
+
+
 def test_iterm_running_reads_the_process_table(monkeypatch):
     def running(name):
         table = [Proc(os.getpid(), os.getppid(), "python"), Proc(2, 1, name)]

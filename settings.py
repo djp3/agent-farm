@@ -15,6 +15,9 @@ agent-grange-viz takes for the grange it reads:
     AGENT_FARM_GRANGE=192.168.1.20:17981    another address and another port
     AGENT_FARM_GRANGE=:17981                another port, the address as the file has it
     AGENT_FARM_GRANGE=[fd7a::5]:7788        an IPv6 address is in brackets before a port
+
+The fingerprint a person confirmed for each grange is kept here too, by its address and port,
+so that one is asked for once, whichever way the grange was named.
 """
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ from typing import Mapping
 import address
 import grange
 import grange_key
+import grange_tls
 from apppaths import data_dir
 
 log = logging.getLogger("agent_farm.settings")
@@ -60,6 +64,11 @@ class Settings:
     # in the grange's .env). A host's name can hold a person's, so it stays out of repr() too.
     grange_host: str = field(default=grange.HOST, repr=False)
     grange_port: int = grange.DEFAULT_PORT
+    # The TLS key each grange is held to: its address and port, as address.written() has them,
+    # and the hash of the key that a person confirmed for it in the settings panel
+    # (grange_tls.py). A grange that is not here is sent nothing. The addresses stay out of
+    # repr() as grange_host does.
+    grange_tls_keys: dict = field(default_factory=dict, repr=False)
     # The lead agent these sessions go under, and its group: the names the group's super user
     # made this computer's key for (make new-key in agent-grange). "" sends nothing. The id and
     # the key file's path can hold a person's name, so they stay out of repr() like the login.
@@ -115,6 +124,7 @@ class Settings:
         if host is None:                                    # what it holds is not written out: it may be anything
             log.warning("grange_host in %s is not %s; using %s", p.name, address.ADDRESS_WORDS, grange.HOST)
         s.grange_host = host or grange.HOST
+        s.grange_tls_keys = _tls_keys(s.grange_tls_keys, p.name)
         if s.grange_lead_agent and not grange_key.ID.fullmatch(s.grange_lead_agent):
             log.warning("grange_lead_agent in %s is not a lead agent id (%s); nothing is sent without one",
                         p.name, grange_key.ID_WORDS)
@@ -134,6 +144,25 @@ class Settings:
             os.replace(tmp, p)
         except Exception as e:
             log.warning("could not write %s: %r", p, e)
+
+
+def _tls_keys(saved: dict, name: str) -> dict:
+    """What the settings file holds of the granges' TLS keys, with each address as it is
+    looked up. An entry that is not an address, a port and a key's hash is left out, and the
+    log says that one was: a grange it was meant for is asked about again, never sent to on
+    half an entry."""
+    out = {}
+    for where, held in saved.items():
+        try:
+            host, port = address.parse(where)
+        except ValueError:
+            host = port = None
+        if host is None or port is None or not grange_tls.is_hash(held):
+            log.warning("grange_tls_keys in %s has an entry that is not an address, a port and a "
+                        "key's hash (sha256: and 64 digits); it is passed over", name)
+            continue
+        out[address.written(host, port)] = held
+    return out
 
 
 def grange_named(environ: Mapping | None = None) -> tuple:

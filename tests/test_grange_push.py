@@ -9,7 +9,7 @@ import logging
 import socket
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -27,8 +27,9 @@ import mac_desktop
 import main
 from collector import Instance
 from settings import Settings
+from tls_standins import TlsServer, confirmed, serve
 
-REAL_PUT = grange.put_statement     # conftest replaces the module's copies for every test
+REAL_PUT = confirmed()              # conftest replaces the module's copies for every test
 REAL_OPEN = grange.open_key
 DATA = Path(__file__).parent / "data" / "grange"
 ON = [{"pattern": r"^proj-\d+", "enabled": True}, {"pattern": "review", "enabled": False}]
@@ -185,8 +186,8 @@ def checks(said: dict) -> bool:
 
 
 class Grange:
-    """A grange of our own on a free port, answering the three routes agent-farm uses as
-    agent-grange 1.2.0 does, and keeping what it was asked. It carries one group and
+    """A grange of our own on a free port, encrypted as from agent-grange 1.5.0, answering the
+    three routes agent-farm uses and keeping what it was asked. It carries one group and
     remembers one key entry, for mira-barn; `taken` is the digest's pair for that lead agent.
     `code` and `body` answer each PUT, or `puts` does, one answer a PUT, the last repeating.
     `view` and `mesh`, when given, are (code, body) for the two GETs whatever is asked.
@@ -247,7 +248,7 @@ class Grange:
             def log_message(self, *args):
                 pass
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = TlsServer(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -772,12 +773,13 @@ def test_a_grange_that_answers_a_byte_at_a_time_is_given_up_on_in_the_time_for_o
 
     def drip():
         c, _ = srv.accept()
-        c.recv(65536)
         try:
+            over = serve(c)
+            over.makefile().readline()
             for ch in b"HTTP/1.1 204 No Content\r\nX-Slow: " + b"a" * 50 + b"\r\n\r\n":
                 if stop.wait(0.05):     # each byte well inside the timeout for one wait
                     break
-                c.sendall(bytes([ch]))
+                over.sendall(bytes([ch]))
         except OSError:
             pass                        # the push hung up on it
         c.close()
@@ -948,7 +950,7 @@ def test_the_status_says_what_happened(monkeypatch):
             (grange.Reply(503, "image out of date"), "make update"),
             (grange.Reply(400, "agents: not a list"), "refused the statement (400: agents: not a list)"),
             (grange.Reply(None, "no answer in 3 s"), "push to port 7788 failed (no answer in 3 s)"),
-            (grange.Reply(404, found="too old"), "the grange on port 7788 is older than agent-grange 1.2.0"),
+            (grange.Reply(404, found="too old"), "the grange on port 7788 is older than agent-grange 1.5.0"),
             (grange.Reply(404, "the group 'staging' (it carries 'default')", found="no group"),
              "the grange on port 7788 does not carry the group 'staging' (it carries 'default')."),
             (grange.Reply(200, "no key for mira-barn in the group default", found="no key"),
@@ -1017,7 +1019,7 @@ def test_the_log_notes_each_change_of_answer_once_and_never_a_session_or_who_sig
                         "agent-grange on port 7788 remembers another key for this lead agent than the one "
                         "in the key file",
                         "agent-grange on port 7788 does not carry the group in the settings",
-                        "agent-grange on port 7788 is older than agent-grange 1.2.0 and takes no statement "
+                        "agent-grange on port 7788 is older than agent-grange 1.5.0 and is sent nothing "
                         "until make update",
                         "agent-grange on port 7788 is out of date (503) until make update",
                         "agent-grange on port 7788 refuses the statement for its time: its clock and this "
@@ -1158,8 +1160,11 @@ def test_with_reporting_off_nothing_is_pushed(tmp_path, monkeypatch, grange_push
     _run(app, steps)
 
 
+CONFIRMED = {f"127.0.0.1:{grange.DEFAULT_PORT}": "sha256:" + "0" * 64}
+
+
 def test_g_turns_reporting_off_and_on_and_saves_it(tmp_path, monkeypatch, grange_pushes):
-    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+    app, p = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat", grange_tls_keys=CONFIRMED)
 
     async def steps(app, pilot):
         await pilot.press("g")
@@ -1535,8 +1540,8 @@ def test_after_the_statement_on_the_way_out_the_app_pushes_nothing_and_marks_no_
         app.collector.snapshot = lambda: _instances() + [Instance(pid=104, session_id="s4", name="proj-3 new",
                                                                   status="busy")]
         await pilot.pause(2.2)                           # two snapshots with another list
-        app._grange_done(grange.Reply(None, grange.LEFT), grange.DEFAULT_PORT, True)
-        app._grange_done(grange.Reply(409, "words"), grange.DEFAULT_PORT, True)
+        app._grange_done(grange.Reply(None, grange.LEFT), grange.DEFAULT_PORT, True, "")
+        app._grange_done(grange.Reply(409, "words"), grange.DEFAULT_PORT, True, "")
         assert len(grange_pushes) == 2 and app.grange.reply.kind == "accepted"
         assert [list(span) for span in app.grange_history.spans] == spans
 
@@ -1556,7 +1561,7 @@ def test_quitting_sends_nothing_when_nothing_of_ours_stands(tmp_path, monkeypatc
         assert grange_pushes == []
     tried = []
 
-    def down(port, who, agents, stands_s=grange.LIFETIME_S, limit=None, last=False, host=grange.HOST):
+    def down(port, who, agents, stands_s=grange.LIFETIME_S, limit=None, last=False, host=grange.HOST, held=""):
         tried.append(agents)
         return grange.Reply(None, "not running")
 

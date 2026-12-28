@@ -37,3 +37,7 @@ jobs:
           scripts/build_app.sh
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" dist/agent-farm.app/Contents/Info.plist
           codesign --verify --deep --strict dist/agent-farm.app
+      - name: The packaged core reports to a grange
+        run: |
+          AGENT_FARM_CORE="$PWD/dist/agent-farm.app/Contents/Resources/agent-farm-core/agent-farm-core" \
+            .venv/bin/python -m pytest -q tests/test_grange_core.py

@@ -8,8 +8,8 @@ anchored with ^ or $.
 
 samples() draws a few strings a pattern matches, for the settings panel to show beside it.
 
-The push (agent-grange's docs/requirements.md, 4.5 and 5.1, from release 1.2.0): PUT
-http://<address>:<port>/v1/statement with a statement, the whole list of agents, each with
+The push (agent-grange's docs/requirements.md, 4.5 and 5.1): PUT
+https://<address>:<port>/v1/statement with a statement, the whole list of agents, each with
 github_account, agent_name and state, under the name of a lead agent and with that lead
 agent's signature (grange_key.py). agent-farm is the lead agent for this computer's sessions.
 The grange is the one on this computer, 127.0.0.1, unless the settings or the environment
@@ -26,10 +26,16 @@ signed under the group and the key serial the entry gives (Lead), and one whose 
 it is another agent's key signs nothing (fitting()).
 
 Every call is signed, the two that only read as well as the put (_ask(); section 5.7 of
-agent-grange's requirements for 1.3.0): a grange whose port can be reached from other
-computers answers nothing that does not carry the signature of a key it can check. The key
-is the lead agent's own, the one its statements are signed with, so agent-farm holds no
-other. A grange of 1.2.0 passes the signature over, and answers as it always did.
+agent-grange's requirements): a grange whose port can be reached from other computers
+answers nothing that does not carry the signature of a key it can check. The key is the lead
+agent's own, the one its statements are signed with, so agent-farm holds no other.
+
+And every call goes encrypted, to a grange that has proved the TLS key its address is held
+to (grange_tls.py; section 5.8 of the requirements for 1.5.0). The caller of put_statement()
+says which key that is, `held`: the hash a person confirmed for the address, "" when nobody
+has. A grange that shows any other is sent nothing, and the Reply has the hash it showed
+(NOT_CONFIRMED, KEY_CHANGED). There is no plain HTTP to fall back to, so a grange from before
+1.5.0, which speaks nothing else, is too old.
 
 Python's re has no time limit, and some patterns backtrack catastrophically: (a+)+b on a
 long run of a's tries every way to split it. So every search here runs under a timer
@@ -61,6 +67,7 @@ from pathlib import Path
 
 import address
 import grange_key
+import grange_tls
 
 from re import _constants as sre      # the parse tree re builds; stable in practice, and
 from re import _parser as sre_parse   # samples() gives up quietly if it ever changes
@@ -96,6 +103,11 @@ VIEW_MAX = 1024 * 1024  # bytes of what a grange holds of a lead agent: a key en
 # Reply.kind. The history file holds them, so one is never renamed.
 KINDS = ("accepted", "out of date", "not running", "no answer", "refused",
          "too old", "no group", "no key", "other key", "clock")
+# And the two for a grange that is not held to the TLS key it showed: nobody has confirmed one
+# for its address, or another was confirmed. Nothing was sent, and nothing is until a person has
+# seen to it, so these are no answers of the grange's and are never in the history.
+NOT_CONFIRMED, KEY_CHANGED = "not confirmed", "key changed"
+NO_TLS = "does not speak TLS"           # one that is "too old", or no grange: this is all that is known of it
 # Why a grange refused, as it says it (agent-grange's R5.42): a code under REASON beside the
 # words under "error", with each number the refusal speaks of in a field of its own. These
 # are the ones a statement or a view can get that agent-farm does something about; any
@@ -297,11 +309,13 @@ class Reply:
     few words ("" when the grange took the statement); and `found`, the kind of trouble when
     it took a look at what the grange holds to tell (the status alone says "refused").
     `reason` is the grange's code for a refusal shown in its own words, which is what the log
-    has of one: the words are for the status line, and can name the lead agent."""
+    has of one: the words are for the status line, and can name the lead agent. `shown` is the
+    hash of the TLS key a grange showed that is not held to it (NOT_CONFIRMED, KEY_CHANGED)."""
     code: int | None
     problem: str = ""
     found: str = ""
     reason: str = ""
+    shown: str = ""
 
     @property
     def kind(self) -> str:
@@ -347,20 +361,22 @@ def _reason(said: dict) -> str:
 
 def _call(port: int, method: str, path: str, body: bytes | None = None,
           most: int = REPLY_MAX, limit: float | None = None, host: str = HOST,
-          signed: dict[str, str] | None = None) -> tuple[int | None, bytes, str]:
+          signed: dict[str, str] | None = None, held: str = "") -> tuple[int | None, bytes, str]:
     """One request to the grange at `host`: (status, up to `most` + 1 bytes of the answer, its
-    reason), or (None, b"", what went wrong). Never raises: a grange that isn't running or
-    doesn't answer is an answer like any other. http.client rather than urllib, so no proxy
-    setting can route it anywhere else; a bytes body always goes with Content-Length, never
-    chunked. `signed` is the headers that sign the call (grange_key.call_headers).
+    reason), or (None, b"", what went wrong). A grange that isn't running or doesn't answer is
+    an answer like any other. What it raises is grange_tls.Stopped alone: the grange is not
+    held to the key it showed, `held` being the hash its address is held to, or it does not
+    speak TLS, and nothing was sent. http.client rather than urllib, so no proxy setting can
+    route it anywhere else; a bytes body always goes with Content-Length, never chunked.
+    `signed` is the headers that sign the call (grange_key.call_headers).
 
-    `limit` (TIMEOUT_S when none is given) bounds the whole request, not just each wait: a
-    timer shuts the connection down when it runs out, which wakes a read that is blocked on
-    it, so a grange that answers a byte at a time can't hold the push (and so every push after
-    it, one being out at a time). The addresses of a name have that time between them to be
-    connected to (_Connection), so one that gives no answer leaves time for the next.
+    `limit` (TIMEOUT_S when none is given) bounds the whole request, not just each wait: the
+    connecting, the handshake, the sending and the whole answer have that time between them,
+    so a grange that answers a byte at a time can't hold the push (and so every push after
+    it, one being out at a time). The addresses of a name share it too (_Connection), so one
+    that gives no answer leaves time for the next.
 
-    A host's name has to be looked up before there is a connection to shut down, and the
+    A host's name has to be looked up before there is a connection to give up on, and the
     system's lookup takes as long as it takes: half a minute, where the name server does not
     answer. So a request to a name runs on a thread of its own, and is given up when the
     limit has passed. The thread ends by itself, and whatever it gets then is dropped: a name
@@ -368,82 +384,96 @@ def _call(port: int, method: str, path: str, body: bytes | None = None,
     IP address is looked up nowhere, and its request runs here."""
     limit = TIMEOUT_S if limit is None else limit
     if address.is_number(host):
-        return _request(host, port, method, path, body, most, limit, signed)
-    got: list[tuple[int | None, bytes, str]] = []
-    asking = threading.Thread(target=lambda: got.append(_request(host, port, method, path, body, most, limit, signed)),
-                              name="grange-call", daemon=True)
+        return _request(host, port, method, path, body, most, limit, signed, held)
+    got: list[tuple[int | None, bytes, str] | grange_tls.Stopped] = []
+
+    def ask() -> None:
+        try:
+            got.append(_request(host, port, method, path, body, most, limit, signed, held))
+        except grange_tls.Stopped as e:         # raised again below, on the thread that asked
+            got.append(e)
+
+    asking = threading.Thread(target=ask, name="grange-call", daemon=True)
     asking.start()
     asking.join(limit + LOOKUP_GRACE_S)
-    return got[0] if got else (None, b"", f"no answer in {limit:g} s")
+    if not got:
+        return None, b"", f"no answer in {limit:g} s"
+    if isinstance(got[0], grange_tls.Stopped):
+        raise got[0]
+    return got[0]
 
 
 class _Connection(http.client.HTTPConnection):
-    """A connection whose connecting gives the addresses of a host's name the call's time
-    between them. http.client's own gives each address the whole of it, so a name whose first
-    address gives no answer (an IPv6 address a firewall drops, beside an IPv4 one that works)
-    has none left when the second is reached, and the grange there is never reported to. Here
-    each address in turn gets an even share of what is left of the limit, which counts from
-    before the name is looked up: the last gets all that remains, and one that fails at once
-    (refused, no route) costs the others nothing."""
+    """An encrypted connection to a grange that is held to one TLS key (grange_tls.connect()),
+    which is all done before http.client is given it to send on.
 
-    def __init__(self, host: str, port: int, limit: float) -> None:
+    Its connecting gives the addresses of a host's name the call's time between them.
+    http.client's own gives each address the whole of it, so a name whose first address gives
+    no answer (an IPv6 address a firewall drops, beside an IPv4 one that works) has none left
+    when the second is reached, and the grange there is never reported to. Here each address
+    in turn gets an even share of what is left of the limit, which counts from before the name
+    is looked up: the last gets all that remains, and one that fails at once (refused, no
+    route) costs the others nothing. An address has failed too when what answers there does
+    not show the key held to in its share of the time. Nothing has been sent to it, so the
+    next is tried, and when none is left the call fails for what tells the most: another key,
+    then no encryption, then whatever went wrong last.
+
+    `wire` is the socket underneath, for _request() to close: http.client is done with the
+    connection before it has read the answer."""
+    default_port = http.client.HTTPS_PORT
+
+    def __init__(self, host: str, port: int, limit: float, held: str) -> None:
         super().__init__(host, port, timeout=limit)
-        self.until = time.monotonic() + limit
+        self.until, self.held = time.monotonic() + limit, held
+        self.wire: socket.socket | None = None
 
     def connect(self) -> None:
         found = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
-        failed: OSError | None = None
+        failed: Exception | None = None
         for n, (family, kind, proto, _, where) in enumerate(found):
-            left = self.until - time.monotonic()
-            if left <= 0:
-                raise TimeoutError
-            sock = socket.socket(family, kind, proto)
-            try:
-                sock.settimeout(left / (len(found) - n))
+            now = time.monotonic()
+            if now >= self.until:
+                failed = failed if isinstance(failed, grange_tls.Stopped) else TimeoutError()
+                break
+            share = (self.until - now) / (len(found) - n)
+            sock = None
+            try:                            # with IPv6 turned off, there is no making a socket for it either
+                sock = socket.socket(family, kind, proto)
+                sock.settimeout(share)
                 sock.connect(where)
-            except OSError as e:            # the last one's is the call's, as http.client has it
-                sock.close()
-                failed = e
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)     # as http.client sets it
+                except OSError:
+                    pass
+                self.sock = grange_tls.connect(sock, self.held, self.until, now + share)
+            except (OSError, grange_tls.Stopped) as e:
+                if sock is not None:
+                    sock.close()
+                other_key = isinstance(e, grange_tls.NotHeld)
+                if other_key and not self.held:     # nobody has confirmed one: the first shown is the one to ask about
+                    raise
+                if not isinstance(failed, grange_tls.Stopped) or \
+                        (other_key and not isinstance(failed, grange_tls.NotHeld)):
+                    failed = e
                 continue
-            sock.settimeout(self.timeout)   # for each wait from here on, as http.client sets it
-            try:
-                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)     # and this, as it does
-            except OSError:
-                pass
-            self.sock = sock
+            self.wire = sock
             return
         raise failed or OSError("no address to connect to")
 
 
 def _request(host: str, port: int, method: str, path: str, body: bytes | None, most: int, limit: float,
-             signed: dict[str, str] | None) -> tuple[int | None, bytes, str]:
+             signed: dict[str, str] | None, held: str) -> tuple[int | None, bytes, str]:
     """_call()'s request, on whichever thread it runs."""
-    conn = _Connection(host, port, limit)
-    late, lock = threading.Event(), threading.Lock()
-
-    def cut() -> None:
-        with lock:                      # never on a socket the finally below has closed
-            late.set()
-            if conn.sock is not None:
-                try:
-                    conn.sock.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-
-    timer = threading.Timer(limit, cut)
-    timer.daemon = True
-    timer.start()
+    conn = _Connection(host, port, limit, held)
     headers = {"Connection": "close", **(signed or {})}
     if body is not None:
         headers["Content-Type"] = "application/json"
     try:
-        # The lookup and the connecting come first, by themselves: there is no socket to cut
-        # until they are over, so the timer cannot end them. A call that has run out by then
-        # is sent nowhere. It has been answered as one that got no answer, or is about to be,
-        # and a statement sent after that would stand at a grange the status calls unreached.
+        # Nothing is sent once the limit has passed, however long the lookup and the connecting
+        # took: every step from the connecting on is held to the same moment (conn.until). By
+        # then the call has been answered as one that got no answer, or is about to be, and a
+        # statement sent after that would stand at a grange the status calls unreached.
         conn.connect()
-        if late.is_set():
-            raise TimeoutError
         conn.request(method, path, body=body, headers=headers)
         r = conn.getresponse()
         data = r.read(most + 1)
@@ -452,13 +482,13 @@ def _request(host: str, port: int, method: str, path: str, body: bytes | None, m
     except socket.gaierror:             # the system's words for it differ, and say less
         return None, b"", "no address for that name"
     except (OSError, http.client.HTTPException, ValueError) as e:   # ValueError: a port out of range
-        if late.is_set() or isinstance(e, TimeoutError):
+        if isinstance(e, TimeoutError):
             return None, b"", f"no answer in {limit:g} s"
         return None, b"", getattr(e, "strerror", None) or type(e).__name__
     finally:
-        with lock:
-            timer.cancel()
-            conn.close()
+        conn.close()
+        if conn.wire is not None:
+            conn.wire.close()
     return r.status, data, r.reason or ""
 
 
@@ -488,26 +518,28 @@ def _json(code: int | None, data: bytes, most: int) -> dict | None:
 
 
 def _ask(port: int, lead: Lead, key_serial: int, method: str, path: str, body: bytes | None = None,
-         most: int = REPLY_MAX, limit: float | None = None, host: str = HOST) -> tuple[int | None, bytes, str, int]:
+         most: int = REPLY_MAX, limit: float | None = None, host: str = HOST,
+         held: str = "") -> tuple[int | None, bytes, str, int]:
     """One call to the grange, signed as the lead agent under the key serial given (R5.44):
     _call()'s answer, and the time the call was signed, in milliseconds, which is what a
     grange's refusal of a call for its time is measured from. Every call goes this way, the
-    ones that only read as well. Never raises."""
+    ones that only read as well. Raises what _call() does, and nothing else."""
     signed_at = int(time.time() * 1000)
     try:
         signed = grange_key.call_headers(lead.key, lead.group, lead.lead_agent, key_serial, signed_at, method,
                                          path, body)
     except ValueError:
         return None, b"", "a serial or a time past what a grange takes", signed_at
-    return *_call(port, method, path, body, most, limit, host, signed), signed_at
+    return *_call(port, method, path, body, most, limit, host, signed, held), signed_at
 
 
-def look(port: int, lead: Lead, limit: float | None = None, host: str = HOST) -> Held | Reply:
+def look(port: int, lead: Lead, limit: float | None = None, host: str = HOST, held: str = "") -> Held | Reply:
     """Ask the grange what it holds of the lead agent: GET /v1/mesh/gossip, which answers
     with the key entry it remembers and the serials of the newest statement it has taken
     (agent-grange's R5.36). Asking changes nothing there. A Reply when there is nothing to
     sign against, its kind saying why: the grange is not running, out of date or too old, it
-    does not carry the group, or it remembers no key for the lead agent. Never raises.
+    does not carry the group, or it remembers no key for the lead agent. Raises what _call()
+    does, and nothing else.
 
     The asking is a call, and signed like any other, under a key serial: the one this grange
     last named (`lead.call_serial`), which before it has named any is that of a first key. A
@@ -517,7 +549,8 @@ def look(port: int, lead: Lead, limit: float | None = None, host: str = HOST) ->
     path = f"/v1/mesh/gossip?lead_agent={lead_agent}&group={group}"
     serial = lead.call_serial
     for again in (True, False):
-        code, data, problem, signed_at = _ask(port, lead, serial, "GET", path, most=VIEW_MAX, limit=limit, host=host)
+        code, data, problem, signed_at = _ask(port, lead, serial, "GET", path, most=VIEW_MAX, limit=limit,
+                                              host=host, held=held)
         remembered = _said(data).get("key_serial_remembered") if code == NOT_SIGNED else None
         if not (again and _said(data).get(REASON) == KEY_SERIAL_MISMATCH and _whole(remembered)
                 and remembered >= 1 and remembered != serial):
@@ -528,13 +561,14 @@ def look(port: int, lead: Lead, limit: float | None = None, host: str = HOST) ->
     said = _json(code, data, VIEW_MAX)
     if said is None:
         if code == 200:                 # whatever answers on that port, it is not saying what a grange says
-            return Reply(None, "an answer that is not a grange's")
+            return Reply(None, grange_tls.NOT_A_GRANGES)
         refusal = _said(data)
         if code == NOT_SIGNED:
             return _not_signed(lead, refusal, serial, _words(refusal) or problem, signed_at)
         if refusal.get(REASON) == GROUP_NOT_CARRIED:
             return Reply(code, f"the group {_shown(group)}{_carried(refusal)}", found="no group")
-        return _why_not(port, lead, serial, code, _words(refusal) or problem, limit, _reason(refusal), host)
+        return _why_not(port, lead, serial, code, _words(refusal) or problem, limit, _reason(refusal), host,
+                        held)
     about = said.get("group")
     if not _whole(said.get("proto")) or said["proto"] < PROTO or not isinstance(about, dict):
         return Reply(code, found="too old")
@@ -579,7 +613,7 @@ def _not_signed(lead: Lead, said: dict, key_serial: int, words: str, signed_at: 
 
 
 def _why_not(port: int, lead: Lead, key_serial: int, code: int, problem: str, limit: float | None = None,
-             reason: str = "", host: str = HOST) -> Reply:
+             reason: str = "", host: str = HOST, held: str = "") -> Reply:
     """Why a grange that gave no reason would not show what it holds. A 1.2.0 grange that does
     not carry the group says so with a reason (look() has dealt with that); one from before
     the reasons answers 404 for it, but so does one from before the route, and one from before
@@ -587,7 +621,8 @@ def _why_not(port: int, lead: Lead, key_serial: int, code: int, problem: str, li
     without reading anyone's English: it gives the protocol the grange speaks, and the group
     it carries when it carries one."""
     group = lead.group
-    c, data, _, _ = _ask(port, lead, key_serial, "GET", "/v1/mesh", most=VIEW_MAX, limit=limit, host=host)
+    c, data, _, _ = _ask(port, lead, key_serial, "GET", "/v1/mesh", most=VIEW_MAX, limit=limit, host=host,
+                         held=held)
     mesh = _json(c, data, VIEW_MAX)
     if c == 404 or (mesh is not None and (not _whole(mesh.get("proto")) or mesh["proto"] < PROTO)):
         return Reply(code, found="too old")
@@ -646,10 +681,29 @@ class Lead:
 
 
 def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = LIFETIME_S,
-                  limit: float | None = None, last: bool = False, host: str = HOST) -> Reply:
+                  limit: float | None = None, last: bool = False, host: str = HOST, held: str = "") -> Reply:
     """Sign the list as the lead agent's statement, to stand for `stands_s` seconds, and put
-    it to the grange at `host`, this computer's unless another is named; say how it went.
-    Never raises: every way it can go wrong is an answer, and the next push goes on schedule.
+    it to the grange at `host`, this computer's unless another is named; say how it went
+    (_put()). Never raises: every way it can go wrong is an answer. `held` is the hash of the
+    TLS key a person confirmed for that address and port, "" when none has been.
+
+    Each request makes a connection of its own, so the grange proves its key at every one. One
+    that shows another key than `held` is sent nothing, and the answer says so and has the
+    hash of the key it showed. What the grange before said of the lead agent's key says
+    nothing of whatever answers now, so the next push begins by asking."""
+    try:
+        return _put(port, lead, agents, stands_s, limit, last, host, held)
+    except grange_tls.NotHeld as e:
+        lead.key_serial = None
+        return Reply(None, str(e), found=KEY_CHANGED if e.held else NOT_CONFIRMED, shown=e.shown)
+    except grange_tls.NotEncrypted:         # a grange from before 1.5.0, or the port of something else
+        lead.key_serial = None
+        return Reply(None, NO_TLS, found="too old")
+
+
+def _put(port: int, lead: Lead, agents: list[dict], stands_s: float, limit: float | None, last: bool,
+         host: str, held: str) -> Reply:
+    """put_statement()'s work. Raises what _call() does, and nothing else.
 
     The statement names the serial of the key that signed it, which is the grange's to say:
     the first push, and the one after any the grange would not take for its key, begins by
@@ -669,8 +723,8 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
     AHEAD, what the grange named is not kept, and the next push begins by asking again.
 
     The put is a call, and signed as one beside the statement's own signature (_ask()),
-    under the same key serial. A grange of 1.3.0 checks the call first, and refuses it with
-    401 for what it would have refused the statement for: its group, its key, its time.
+    under the same key serial. A grange checks the call first, and refuses it with 401 for
+    what it would have refused the statement for: its group, its key, its time.
 
     A refusal says why as a code (_refused()). Two kinds are put right here and now, once,
     so that they never reach the status line: a grange that has taken a later statement says
@@ -686,14 +740,14 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
     taken, key_serial = 0, lead.key_serial      # the serial is this call's own: the other thread may forget it
     for last_try in (False, True):
         if key_serial is None:
-            held = look(port, lead, limit, host)
-            if isinstance(held, Reply):
-                return held
-            if held.public_key != lead.key.public:
+            known = look(port, lead, limit, host, held)
+            if isinstance(known, Reply):
+                return known
+            if known.public_key != lead.key.public:
                 return Reply(200, f"another key for {lead.lead_agent} in the group {lead.group} "
-                                  f"(key serial {held.key_serial})", found="other key")
-            key_serial = lead.key_serial = lead.call_serial = held.key_serial
-            taken = max(taken, held.statement_serial)
+                                  f"(key serial {known.key_serial})", found="other key")
+            key_serial = lead.key_serial = lead.call_serial = known.key_serial
+            taken = max(taken, known.statement_serial)
         with lead._lock:                        # one step, so that the last statement's serial is the highest
             if lead.left and not last:
                 return Reply(None, LEFT)
@@ -711,7 +765,7 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
                 return Reply(None, "a serial or a time past what a grange takes")
             lead.last_serial = serial
         code, data, problem, signed_at = _ask(port, lead, key_serial, "PUT", "/v1/statement", body,
-                                              limit=limit, host=host)
+                                              limit=limit, host=host, held=held)
         if code is None or code == 204:
             return Reply(code, problem if code is None else "")
         if code == 404:                     # no such route: a grange from before 1.2.0
@@ -852,6 +906,20 @@ def not_ready(owner: str, lead_agent: str, path: Path | None = None,
     return f"the key file {where} cannot be used: {problem}."
 
 
+def not_held(held: str, port: int, host: str = HOST) -> str:
+    """Why nothing is sent to a grange that is not held to the TLS key it showed, as the words
+    after "On, but", like not_ready()'s. `held` is the hash confirmed for it, "" when none has
+    been. The key goes by the name of fingerprint wherever a person reads of it: the lead
+    agent's key is a "key" on the same screen."""
+    if held:
+        return f"nothing is sent: {the_grange(port, host)} shows another fingerprint than the one confirmed for it."
+    return f"nothing is sent until you confirm the fingerprint that {the_grange(port, host)} shows."
+
+
+def the_grange(port: int, host: str = HOST) -> str:
+    return f"the grange {'on' if address.is_here(host) else 'at'} {place(port, host)}"
+
+
 def place(port: int, host: str = HOST) -> str:
     """Where a grange is, as the status line names it: by its port alone on this computer,
     as it always was, and by its address and port anywhere else."""
@@ -938,6 +1006,20 @@ class Reporter:
         longer the one reported to."""
         self.out = False
 
+    def unsent(self) -> None:
+        """A push has come back unsent: the grange showed another TLS key than the one it is held
+        to. When it is tried again is the caller's to say. What it took before may still stand
+        there, so what was sent is kept, for the empty list of next_push(None) to take back."""
+        self.dropped()
+        self.moved()
+
+    def stopped(self) -> None:
+        """No key is confirmed for the grange, or the one that was has been forgotten: nothing
+        can be taken back there, and the list after this is the first for it, which goes at
+        once, or when a push that is still on its way has come back."""
+        self.moved()
+        self.sent = None
+
     def done(self, reply: Reply, now: float, port: int, host: str = HOST) -> None:
         self.out = False
         if self.reply is None or reply.kind != self.reply.kind:
@@ -946,6 +1028,9 @@ class Reporter:
                 log.info("agent-grange %s took the statement", where)
             elif reply.kind == "not running":
                 log.info("no agent-grange %s; trying every %g s", where, RETRY_S)
+            elif reply.problem == NO_TLS:
+                log.warning("what answers %s %s, and is sent nothing: it is a grange older than agent-grange "
+                            "1.5.0, or that is not the grange's port", where, NO_TLS)
             elif said:                      # these say which lead agent, so the log has its own words
                 log.warning("agent-grange %s %s", where, said)
             elif reply.kind == "refused":   # in the grange's words, which can say it too: only its code
@@ -960,15 +1045,15 @@ class Reporter:
 
     def words(self, on: bool, waiting_for: str, port: int, now: float, host: str = HOST) -> str:
         """The state of reporting in a sentence, for the settings panel and the fleet tooltip.
-        `waiting_for` is not_ready()'s: why nothing can be signed, or "". A grange on this
-        computer is named by its port, and one anywhere else by its address and port."""
+        `waiting_for` is why nothing can be signed or sent, not_ready()'s or not_held()'s, or "".
+        A grange on this computer is named by its port, and one anywhere else by its address
+        and port."""
         if not on:
             return "Off: nothing is sent."
         if waiting_for:
             return f"On, but {waiting_for}"
         r, again = self.reply, f"Trying again every {RETRY_S:g} s."
-        here, to = address.is_here(host), place(port, host)
-        grange = f"the grange {'on' if here else 'at'} {to}"
+        here, to, grange = address.is_here(host), place(port, host), the_grange(port, host)
         if r is None:
             return f"On: sending to {to}…"
         if r.kind == "accepted":
@@ -985,9 +1070,12 @@ class Reporter:
                     f"not its port. {again}")
         if r.kind == "out of date":
             return f"On, but the grange takes nothing until make update brings it up to date. {again}"
+        if r.problem == NO_TLS:
+            return (f"On, but what answers {'on' if here else 'at'} {to} {NO_TLS}. Either it is a grange older than "
+                    f"agent-grange 1.5.0 (make update brings it up to date), or that is not the grange's port. {again}")
         if r.kind == "too old":
-            return (f"On, but {grange} is older than agent-grange 1.2.0, the first to take "
-                    f"what this agent-farm sends (make update brings it up to date). {again}")
+            return (f"On, but {grange} is older than agent-grange 1.5.0, the first whose port is "
+                    f"encrypted (make update brings it up to date). {again}")
         if r.kind == "no group":
             return f"On, but {grange} does not carry {r.problem}. {again}"
         if r.kind == "no key":
@@ -1000,14 +1088,16 @@ class Reporter:
             return f"On, but {grange} {r.problem}. {again}"
         if r.kind == "refused":
             return f"On, but the grange refused the statement ({r.code}: {r.problem}). {again}"
-        if here or r.problem == AHEAD:      # the grange answered: its port is open
+        answered = r.problem in (AHEAD, grange_tls.NOT_A_GRANGES, grange_tls.OTHER_EXCHANGE) \
+            or r.problem.startswith(grange_tls.FAILED)
+        if here or answered:                # and so its port is open
             return f"On, but the push to {to} failed ({r.problem}). {again}"
         return (f"On, but the push to {to} failed ({r.problem}). A grange on another computer has to "
                 f"have opened its port to this one. {again}")
 
 
 _LOG = {"out of date": "is out of date (503) until make update",
-        "too old": "is older than agent-grange 1.2.0 and takes no statement until make update",
+        "too old": "is older than agent-grange 1.5.0 and is sent nothing until make update",
         "no group": "does not carry the group in the settings",
         "no key": "remembers no key for this lead agent",
         "other key": "remembers another key for this lead agent than the one in the key file",

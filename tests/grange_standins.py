@@ -1,7 +1,8 @@
-"""A grange of agent-grange 1.3.0 of our own, for the tests of what agent-farm sends one: it
-checks every call's signature as that release's requirements say a grange does
-(section 5.7), from the text it builds itself out of the request as it arrived. Beside it,
-the key made for the tests and the lead agent it is the key of. Made-up names only."""
+"""A grange of our own, for the tests of what agent-farm sends one: its port is encrypted, as
+from agent-grange 1.5.0 (tls_standins.py), and it checks every call's signature as
+agent-grange's requirements say a grange does (section 5.7), from the text it builds itself
+out of the request as it arrived. Beside it, the key made for the tests and the lead agent it
+is the key of. Made-up names only."""
 import base64
 import hashlib
 import json
@@ -9,7 +10,7 @@ import re
 import socket
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -18,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import mldsa
 
 import grange
 import grange_key
+from tls_standins import TLS, TlsServer
 
 DATA = Path(__file__).parent / "data" / "grange"
 KEY = grange_key.read((DATA / "throwaway-private.pem").read_bytes(), "a made-up passphrase for the tests")
@@ -43,7 +45,7 @@ def verifies(public: str, sig_b64: str, text: bytes) -> bool:
 
 
 class Signed:
-    """A grange of 1.3.0 of our own on a free port. Before it looks at what a call asks it
+    """A grange of our own on a free port. Before it looks at what a call asks it
     checks the call's signature, in the order of R5.46, and refuses with 401 and a code:
     the six headers, each once and well formed; the group; the key entry it remembers for
     the lead agent, mira-barn's alone, and its serial; the signature, over the nine lines of
@@ -54,12 +56,12 @@ class Signed:
     no entry), `removed`, `superuser` (False: the group has no super user key), `ahead_ms`
     (its clock against this computer's). `calls` keeps each call as it arrived, `refused`
     the code of each refusal, and `statements` the statements it took. `before`, when given,
-    is called with the number of the call about to be checked. `checks=False` makes it a
-    grange of 1.2.0, which passes the six headers over. `bind` is the address it listens on,
-    this computer's own in IPv4 unless another is given."""
+    is called with the number of the call about to be checked. `checks=False` makes it one that
+    passes the six headers over. `bind` is the address it listens on, this computer's own in
+    IPv4 unless another is given, and `tls` the TLS key it shows."""
 
     def __init__(self, *, group="default", key_serial=1, public=None, proto=5, view=None, before=None, checks=True,
-                 bind="127.0.0.1"):
+                 bind="127.0.0.1", tls=TLS):
         self.group, self.key_serial, self.public = group, key_serial, KEY.public if public is None else public
         self.entry, self.removed, self.superuser, self.ahead_ms = True, False, True, 0
         self.calls, self.refused, self.statements = [], [], []
@@ -159,10 +161,10 @@ class Signed:
             def log_message(self, *args):
                 pass
 
-        class Server(ThreadingHTTPServer):
+        class Server(TlsServer):
             address_family = socket.AF_INET6 if ":" in bind else socket.AF_INET
 
-        self.server = Server((bind, 0), Handler)
+        self.server = Server((bind, 0), Handler, tls)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
