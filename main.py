@@ -2059,9 +2059,10 @@ class SettingsScreen(Screen):
         (host, port), shown, held = found
         here = address.is_here(host)                # which a grange elsewhere is as well, at the end of a tunnel
         computer = desktop.current().this_machine
+        the_grange = "T" + grange.the_grange(port, host)[1:]     # capitalize() has the rest in small letters
         t = Text()
         if held:
-            t.append(f"{grange.the_grange(port, host).capitalize()} shows another fingerprint than the one you "
+            t.append(f"{the_grange} shows another fingerprint than the one you "
                      "confirmed.\n\n", style=RED)
             t.append(f"confirmed  {held}\nshows now  {shown}\n\n")
             t.append("Either it has a new key or something else answers there, and agent-farm cannot tell which. "
@@ -2072,7 +2073,7 @@ class SettingsScreen(Screen):
                       "the grange's user says that the key is new") +
                      ", forget the old one, and the new one is shown here for you to confirm.")
         else:
-            t.append(f"{grange.the_grange(port, host).capitalize()} shows this fingerprint, and nobody has confirmed "
+            t.append(f"{the_grange} shows this fingerprint, and nobody has confirmed "
                      "it yet:\n\n", style=YELLOW)
             t.append(f"{shown}\n\n")
             sent = ("the grange's user sent you, by a way nobody on the network can change: in person, by voice, "

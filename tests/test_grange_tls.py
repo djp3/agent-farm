@@ -900,6 +900,20 @@ def test_a_grange_on_another_computer_is_compared_with_what_its_user_sent(signed
     _run(app, steps)
 
 
+@pytest.mark.parametrize("held", ["", OTHER], ids=["new", "changed"])
+def test_the_panel_has_the_granges_address_as_it_is(signed, farm, held):
+    """With an interface's name after an IPv6 address: on Linux wlP2 and wlp2 are two of them."""
+    app, _ = farm(signed(), grange_report=False)
+
+    async def steps(app, pilot):
+        app.grange_fingerprint = lambda: (("fe80::1%wlP2p33s0", 7788), HELD, held)
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        assert _asked(app)[0].startswith("The grange at [fe80::1%wlP2p33s0]:7788 shows ")
+
+    _run(app, steps)
+
+
 def test_turned_off_nothing_is_asked_and_turned_on_again_the_grange_shows_it_afresh(signed, farm):
     g, new = signed(), TlsKey()
     app, _ = farm(g)
