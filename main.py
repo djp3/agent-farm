@@ -2042,12 +2042,17 @@ class SettingsScreen(Screen):
         under the eyes comparing it, since nothing more is asked of that grange meanwhile
         (_grange_tick); one that is not the confirmed one goes by itself when the grange that
         was confirmed is back."""
+        try:                                   # what is in a box is there a moment after the box, and
+            box, line = self.query_one("#grange-fingerprint"), self.query_one("#grange-fingerprint-words", StillText)
+            confirm, forget = self.query_one("#grange-confirm"), self.query_one("#grange-forget")
+        except NoMatches:                      # gone before it: this is opening or closing, as an answer comes
+            return
         asked = getattr(self.app, "grange_fingerprint", None)
         was, self._fingerprint = self._fingerprint, asked() if asked is not None else None
         found = self._fingerprint
         if was is not None and found != was:
             self._settle()
-        self.query_one("#grange-fingerprint").display = found is not None
+        box.display = found is not None
         self._show_confirmed()
         if found is None:
             return
@@ -2077,23 +2082,25 @@ class SettingsScreen(Screen):
                       f"brings a grange on another computer here, compare it with the one {sent}" if here else sent) +
                      " Once you confirm it, agent-farm sends to that grange, refuses any other at its address, "
                      "and does not ask again.")
-        self.query_one("#grange-fingerprint-words", StillText).update(t)
-        self.query_one("#grange-confirm").display = not held
-        self.query_one("#grange-forget").display = bool(held)
+        line.update(t)
+        confirm.display, forget.display = not held, bool(held)
 
     def _show_confirmed(self) -> None:
         """The fingerprint confirmed for the grange in use, and the button that forgets it: the
         way back from having confirmed the wrong one, which whatever answers there goes on
         showing. Not while there is another to see to, which has it beside the other."""
+        try:
+            box, line = self.query_one("#grange-confirmed"), self.query_one("#grange-confirmed-words", StillText)
+        except NoMatches:                      # as in _show_fingerprint
+            return
         kept = getattr(self.app, "grange_confirmed", None)
         was, self._confirmed = self._confirmed, kept() if kept is not None else None
         if was is not None and self._confirmed != was:
             self._settle()
-        self.query_one("#grange-confirmed").display = self._confirmed is not None
+        box.display = self._confirmed is not None
         if self._confirmed is not None and self._confirmed != was:
             (host, port), held = self._confirmed
-            self.query_one("#grange-confirmed-words", StillText).update(Text(
-                f"The fingerprint you confirmed for {grange.the_grange(port, host)}:\n{held}", style="dim"))
+            line.update(Text(f"The fingerprint you confirmed for {grange.the_grange(port, host)}:\n{held}", style="dim"))
 
     def _entry_words(self) -> list[str]:
         """What the status line says, under how reporting goes, of the key's entry file: that

@@ -554,6 +554,25 @@ def test_the_mouse_is_given_back_a_moment_after_a_confirm_with_settings_open_or_
     _run(app, steps)
 
 
+@pytest.mark.parametrize("box", ["#grange-fingerprint", "#grange-confirmed"])
+def test_an_answer_that_comes_as_settings_opens_or_closes_does_not_end_the_program(signed, farm, box):
+    """A box of the panel is there a moment before what is in it, and a moment after. The answer
+    has the status drawn at once, and looking for what was not there ended the program."""
+    g = signed()
+    app, _ = farm(g, grange_tls_keys={f"127.0.0.1:{g.port}": HELD} if box == "#grange-confirmed" else {})
+
+    async def steps(app, pilot):
+        await _until(pilot, lambda: app.grange_fingerprint() or app.grange_confirmed() and g.statements)
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        await app.screen.query_one(box).remove_children()
+        app.screen._show_grange_status()
+        await app.screen.query_one("#grange-fingerprint").remove()
+        app.screen._show_grange_status()
+
+    _run(app, steps)
+
+
 def test_a_change_soon_after_another_has_its_own_moment(signed, farm, monkeypatch):
     app, _ = farm(signed())
 
