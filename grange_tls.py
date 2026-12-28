@@ -42,6 +42,7 @@ from cryptography.hazmat.primitives.asymmetric import mldsa
 from OpenSSL import SSL
 
 HASH = re.compile(r"sha256:[0-9a-f]{64}")       # a TLS key's hash, as a grange writes it (R5.51)
+EXCHANGE = "X25519MLKEM768"                     # the one key exchange a grange takes, post-quantum (R5.50)
 SEND_MAX = 16 * 1024                            # bytes handed to OpenSSL at a time: one TLS record's
 CLOSED = "the connection was closed"
 # OpenSSL's reason for giving up when the first bytes to come are not a TLS server's. A plain
@@ -174,9 +175,10 @@ def connect(sock: socket.socket, held: str, until: float, shown_by: float | None
     """Encrypt a socket that is connected to a grange, and hold the grange to the key whose
     hash is `held` ("" when nobody has confirmed one). By `until` (time.monotonic()), or
     TimeoutError; `shown_by`, when given, is an earlier end for the handshake alone, for a
-    caller with another address to try. NotHeld when it shows another key, and always when `held` is "";
-    NotEncrypted when it does not speak TLS; OSError for anything else that goes wrong. In
-    none of these has anything been sent but the start of a handshake."""
+    caller with another address to try. NotHeld when it shows another key, and always when
+    `held` is ""; NotEncrypted when it does not speak TLS; OSError for anything else that goes
+    wrong, a key exchange that is not a grange's among it. In none of these has anything been
+    sent but a handshake."""
     context = SSL.Context(SSL.TLS_CLIENT_METHOD)
     context.set_min_proto_version(SSL.TLS1_3_VERSION)
     context.set_verify(SSL.VERIFY_NONE)                 # of the certificate; the key's own signature is checked
@@ -193,6 +195,10 @@ def connect(sock: socket.socket, held: str, until: float, shown_by: float | None
     shown = key_hash(certificate) if certificate is not None else ""
     if not shown:
         raise _broken(errno.EPROTO, "an answer that is not a grange's")
+    # pyOpenSSL cannot offer this one alone, so a server may choose another, which no grange does.
+    # Over that, what is recorded today could be read once there are the computers for it.
+    if tls.get_group_name() != EXCHANGE:
+        raise _broken(errno.EPROTO, "its key exchange is not the post-quantum one that a grange takes")
     if shown != held:
         raise NotHeld(shown, held)
     return over

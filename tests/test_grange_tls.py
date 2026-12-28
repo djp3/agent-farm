@@ -191,6 +191,17 @@ def test_a_copy_of_a_granges_certificate_is_no_use_without_its_key():
     assert reply.problem == "the encrypted connection failed: bad signature"
 
 
+@pytest.mark.parametrize("held", [HELD, ""], ids=["confirmed", "not confirmed"])
+def test_a_grange_with_the_right_key_over_a_classical_key_exchange_is_sent_nothing(held):
+    """One built or set up wrong, since a grange takes the post-quantum one alone. Nobody is asked
+    to confirm such a one either."""
+    impostor = Impostor(TLS.certificate, TLS.key)                   # it knows X25519 and no other
+    reply = PUT(impostor.port, lead(), AGENTS, held=held)
+    impostor.close()
+    assert reply == grange.Reply(None, "its key exchange is not the post-quantum one that a grange takes")
+    assert impostor.answer == 20, "the handshake was good, and that was all it got"
+
+
 def test_the_connection_is_tls_1_3_with_the_exchange_a_grange_takes(answering):
     def serving(sock, got):
         over = serve(sock)
