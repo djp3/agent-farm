@@ -1013,10 +1013,10 @@ class Reporter:
         self.moved()
 
     def stopped(self) -> None:
-        """The same, where no key was confirmed for the grange, or the one that was has been
-        forgotten: nothing can be taken back there, and the list after this is the first for
-        it, which goes at once."""
-        self.unsent()
+        """No key is confirmed for the grange, or the one that was has been forgotten: nothing
+        can be taken back there, and the list after this is the first for it, which goes at
+        once, or when a push that is still on its way has come back."""
+        self.moved()
         self.sent = None
 
     def done(self, reply: Reply, now: float, port: int, host: str = HOST) -> None:

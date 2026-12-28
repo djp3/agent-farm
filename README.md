@@ -332,7 +332,8 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
     makes one, and so does a lost volume), or something else answers there. agent-farm looks
     again every 20 seconds, sending nothing, and reports again once the confirmed one is back.
     When you know that the key is new, forget the old one with the button there, and confirm
-    the new one.
+    the new one. The one you confirmed stays here to be seen, with a button that forgets it,
+    should it turn out to be the wrong one.
   - **Your GitHub login**: the one `gh` is signed in with on github.com, or the one you type
     (Enter saves it). With neither, nothing is sent.
   - **The lead agent id**: the name this computer's sessions go under on the boards, which

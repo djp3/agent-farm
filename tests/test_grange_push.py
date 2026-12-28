@@ -1537,8 +1537,8 @@ def test_after_the_statement_on_the_way_out_the_app_pushes_nothing_and_marks_no_
         app.collector.snapshot = lambda: _instances() + [Instance(pid=104, session_id="s4", name="proj-3 new",
                                                                   status="busy")]
         await pilot.pause(2.2)                           # two snapshots with another list
-        app._grange_done(grange.Reply(None, grange.LEFT), grange.DEFAULT_PORT, True)
-        app._grange_done(grange.Reply(409, "words"), grange.DEFAULT_PORT, True)
+        app._grange_done(grange.Reply(None, grange.LEFT), grange.DEFAULT_PORT, True, "")
+        app._grange_done(grange.Reply(409, "words"), grange.DEFAULT_PORT, True, "")
         assert len(grange_pushes) == 2 and app.grange.reply.kind == "accepted"
         assert [list(span) for span in app.grange_history.spans] == spans
 

@@ -451,7 +451,15 @@ def test_the_first_time_nothing_is_sent_until_the_fingerprint_is_confirmed_and_t
     _run(app, again)
 
 
-def test_a_grange_with_another_key_is_sent_nothing_until_the_old_one_is_forgotten_and_the_new_confirmed(signed, farm):
+def _settled(app):
+    """The second in which nothing in the panel is clicked is over (it is as long as a test makes it)."""
+    app.screen._settled_at = float("-inf")
+    app.screen.query_one("#settings").release_mouse()
+
+
+def test_a_grange_with_another_key_is_sent_nothing_until_the_old_one_is_forgotten_and_the_new_confirmed(
+        signed, farm, monkeypatch):
+    monkeypatch.setattr(main.SettingsScreen, "SETTLE_S", 60)             # however slow the computer the test is on
     g, new = signed(), TlsKey()
     app, p = farm(g, grange_tls_keys={f"127.0.0.1:{g.port}": HELD})
 
@@ -476,7 +484,7 @@ def test_a_grange_with_another_key_is_sent_nothing_until_the_old_one_is_forgotte
         app.screen.query_one("#grange-confirm", Button).press()          # and Enter pressed twice
         await pilot.pause(0.1)
         assert json.loads(p.read_text())["grange_tls_keys"] == {} and len(g.calls) == before
-        await pilot.pause(1)
+        _settled(app)
         await _press(app, pilot, "#grange-confirm")
         await _until(pilot, lambda: len(g.statements) == 2)
         assert json.loads(p.read_text())["grange_tls_keys"] == {f"127.0.0.1:{g.port}": new.hash}
@@ -485,9 +493,10 @@ def test_a_grange_with_another_key_is_sent_nothing_until_the_old_one_is_forgotte
 
 
 @pytest.mark.parametrize("second", ["a click", "Enter"])
-def test_the_second_click_of_a_double_click_on_confirm_turns_no_pattern_on(signed, farm, second):
+def test_the_second_click_of_a_double_click_on_confirm_turns_no_pattern_on(signed, farm, second, monkeypatch):
     """The fingerprint goes from the panel at once and the patterns below come up in its place. In
     a window of this size one that was off comes up under the pointer."""
+    monkeypatch.setattr(main.SettingsScreen, "SETTLE_S", 60)
     g = signed()
     patterns = [{"pattern": f"^barn-{n}", "enabled": n == 0} for n in range(6)]
     app, p = farm(g, grange_patterns=patterns)
@@ -513,7 +522,7 @@ def test_the_second_click_of_a_double_click_on_confirm_turns_no_pattern_on(signe
         await pilot.pause(0.2)
         saved = json.loads(p.read_text())
         assert saved["grange_patterns"] == patterns and len(saved["grange_tls_keys"]) == 1
-        await pilot.pause(1)                             # and after a moment it is clicked as ever
+        _settled(app)                                    # and after a moment it is clicked as ever
         await pilot.click(offset=at)
         await pilot.pause(0.2)
         assert json.loads(p.read_text())["grange_patterns"] != patterns
@@ -521,7 +530,9 @@ def test_the_second_click_of_a_double_click_on_confirm_turns_no_pattern_on(signe
     _run(app, steps, size=(90, 30))
 
 
-def test_settings_closed_just_after_a_confirm_leaves_the_mouse_to_the_monitor(signed, farm):
+@pytest.mark.parametrize("closed", [False, True])
+def test_the_mouse_is_given_back_a_moment_after_a_confirm_with_settings_open_or_closed(signed, farm, monkeypatch, closed):
+    monkeypatch.setattr(main.SettingsScreen, "SETTLE_S", 0.4)
     g = signed()
     app, _ = farm(g)
 
@@ -529,10 +540,29 @@ def test_settings_closed_just_after_a_confirm_leaves_the_mouse_to_the_monitor(si
         await _until(pilot, lambda: app.grange_fingerprint() is not None)
         await pilot.press("s")
         await pilot.pause(0.3)
+        took, capture = [], app.capture_mouse
+        monkeypatch.setattr(app, "capture_mouse", lambda widget: (took.append(widget), capture(widget)))
         await _press(app, pilot, "#grange-confirm")
-        await pilot.press("escape")
-        await pilot.pause(1.3)
-        assert app.mouse_captured is None
+        if closed:
+            await pilot.press("escape")
+        await _until(pilot, lambda: len(took) >= 2)
+        assert took[0].id == "settings" and took[-1] is None and app.mouse_captured is None
+
+    _run(app, steps)
+
+
+def test_a_change_soon_after_another_has_its_own_moment(signed, farm, monkeypatch):
+    app, _ = farm(signed())
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        for seconds in (0.3, 60):
+            monkeypatch.setattr(main.SettingsScreen, "SETTLE_S", seconds)
+            app.screen._settle()
+        await pilot.pause(0.8)
+        assert app.mouse_captured is not None, "the first one's end is not the second's"
+        _settled(app)
 
     _run(app, steps)
 
@@ -540,6 +570,7 @@ def test_settings_closed_just_after_a_confirm_leaves_the_mouse_to_the_monitor(si
 def test_when_the_confirmed_grange_is_back_the_sessions_go_again_by_themselves(signed, farm, monkeypatch, caplog):
     """An SSH tunnel that led to the wrong computer for a while, say. Looking again sends nothing."""
     monkeypatch.setattr(grange, "RETRY_S", 1.2)
+    monkeypatch.setattr(main.SettingsScreen, "SETTLE_S", 60)
     caplog.set_level(logging.INFO, "agent_farm")
     g, other = signed(), TlsKey()
     app, p = farm(g, grange_tls_keys={f"127.0.0.1:{g.port}": HELD})
@@ -565,8 +596,7 @@ def test_when_the_confirmed_grange_is_back_the_sessions_go_again_by_themselves(s
         assert _status(app).startswith("On: 1 session signed and sent")
         assert json.loads(p.read_text())["grange_tls_keys"] == {f"127.0.0.1:{g.port}": HELD}
         assert app.mouse_captured is not None, "a click on its way to Forget is not for what came up there"
-        await pilot.pause(1.2)
-        assert app.mouse_captured is None
+        _settled(app)
 
     _run(app, steps)
     assert [s["agents"][0]["agent_name"] for s in g.statements[:2]] == ["proj-12 fix tests", "proj-13 other"]
@@ -693,6 +723,93 @@ def test_a_grange_that_showed_another_key_and_then_went_is_said_to_be_gone(signe
         assert app.grange_words().startswith(f"On, but no agent-grange is running on port {g.port}")
 
     _run(app, steps)
+
+
+def _kept(app):
+    """The words about the fingerprint confirmed, or None when the panel shows none."""
+    box = app.screen.query_one("#grange-confirmed")
+    return str(app.screen.query_one("#grange-confirmed-words").render()) if box.display else None
+
+
+def test_a_fingerprint_confirmed_by_mistake_can_be_forgotten_and_nothing_more_is_sent(signed, farm, monkeypatch):
+    monkeypatch.setattr(main.SettingsScreen, "SETTLE_S", 60)
+    g = signed()
+    app, p = farm(g)
+
+    async def steps(app, pilot):
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        assert _kept(app) is None
+        await _press(app, pilot, "#grange-confirm")
+        await _until(pilot, lambda: g.statements)
+        assert _asked(app) is None
+        assert _kept(app) == f"The fingerprint you confirmed for the grange on port {g.port}:\n{HELD}"
+        await _press(app, pilot, "#grange-forget-confirmed")             # a double click's second one
+        await pilot.pause(0.1)
+        assert json.loads(p.read_text())["grange_tls_keys"] and _kept(app)
+        _settled(app)
+        calls = len(g.calls)
+        await _press(app, pilot, "#grange-forget-confirmed")
+        await _until(pilot, lambda: _asked(app) is not None)
+        assert HELD in _asked(app)[0] and _asked(app)[1] == ["grange-confirm"] and _kept(app) is None
+        assert json.loads(p.read_text())["grange_tls_keys"] == {} and len(g.calls) == calls
+        assert app.grange_waiting_for().startswith("nothing is sent until you confirm the fingerprint")
+
+    _run(app, steps)
+    assert len(g.statements) == 1, "nor on the way out"
+
+
+def test_the_fingerprint_confirmed_is_shown_and_can_be_forgotten_with_reporting_off(signed, farm):
+    g = signed()
+    app, p = farm(g, grange_tls_keys={f"127.0.0.1:{g.port}": HELD, "barn.local:7788": OTHER}, grange_report=False)
+
+    async def steps(app, pilot):
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        assert HELD in _kept(app)
+        await _press(app, pilot, "#grange-forget-confirmed")
+        await pilot.pause(0.2)
+        assert _kept(app) is None and _asked(app) is None
+        assert json.loads(p.read_text())["grange_tls_keys"] == {"barn.local:7788": OTHER}, "that one alone"
+
+    _run(app, steps)
+    assert g.server.over == 0
+
+
+def test_the_answer_to_a_list_on_its_way_when_the_fingerprint_was_forgotten_is_no_word_on_it(signed, farm):
+    held_up, go = threading.Event(), threading.Event()
+
+    def before(n):                                       # each call's number, before it is answered
+        if n == 3:
+            held_up.set()
+            go.wait(5)
+
+    g = signed(before=before)
+    app, _ = farm(g, grange_tls_keys={f"127.0.0.1:{g.port}": HELD})
+    name = "proj-12 fix tests"
+    app.collector.snapshot = lambda: [Instance(pid=101, session_id="s1", name=name, status="busy")]
+
+    async def steps(app, pilot):
+        nonlocal name
+        await _until(pilot, lambda: g.statements)
+        name = "proj-13 other"
+        await _until(pilot, held_up.is_set)
+        counted, done = [], app.grange.done
+        app.grange.done = lambda reply, *rest: (counted.append(reply.kind), done(reply, *rest))
+        app.grange_forget(*app.grange_confirmed())
+        await pilot.pause(1.2)
+        assert app.grange_fingerprint() is None, "one push is out at a time"
+        go.set()                                         # it was taken: nobody could stop it any more
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        await pilot.pause(1.2)
+        assert app.grange_fingerprint() is not None and len(g.calls) == 3
+        assert counted == [], "the status never says that a list was accepted there"
+
+    try:
+        _run(app, steps)
+    finally:
+        go.set()
 
 
 def test_each_grange_is_asked_about_by_itself_and_one_confirmed_stays_so(signed, farm):
