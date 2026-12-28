@@ -16,13 +16,16 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, mldsa
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+import grange
 import grange_key
 from grange_key import KeyProblem
 
+REAL_OPEN_KEY = grange.open_key         # conftest gives every test a stand-in for the module's
 DATA = Path(__file__).parent / "data" / "grange"
 PEM = (DATA / "throwaway-private.pem").read_bytes()
 PASSPHRASE = "a made-up passphrase for the tests"
@@ -67,6 +70,32 @@ def der(tag: int, value: bytes) -> bytes:
 def private_key_info(inner: bytes, oid: str = "608648016503040311") -> bytes:
     """A PKCS#8 PrivateKeyInfo around `inner`, by default for ML-DSA-44."""
     return der(0x30, der(0x02, b"\0") + der(0x30, der(0x06, bytes.fromhex(oid))) + der(0x04, inner))
+
+
+def named(oid: str, *after: bytes) -> bytes:
+    """A way of locking, as a key file names one: its name, then whatever goes with it."""
+    return der(0x30, der(0x06, bytes.fromhex(oid)) + b"".join(after))
+
+
+SALT, IV, ROUNDS = bytes(range(8)), bytes(range(16)), 2048
+PBKDF2 = named("2a864886f70d01050c", der(0x30, der(0x04, SALT) + der(0x02, ROUNDS.to_bytes(2, "big"))
+                                         + named("2a864886f70d0209", der(0x05, b""))))        # with HMAC-SHA256
+AES_256_CBC = named("60864801650304012a", der(0x04, IV))
+
+
+def wrapped(data: bytes, kdf: bytes = PBKDF2, cipher: bytes = AES_256_CBC, scheme: bytes = b"") -> bytes:
+    """A key file whose encrypted part is `data`, locked as openssl locks one (PBES2, a key by
+    PBKDF2, then AES-256 in CBC mode) unless a way is given in place of one of those."""
+    how = scheme or named("2a864886f70d01050d", der(0x30, kdf + cipher))
+    return pem_of(der(0x30, how + der(0x04, data)), "ENCRYPTED PRIVATE KEY")
+
+
+def locked(plain: bytes, passphrase: str) -> bytes:
+    """A key file that holds `plain` under a passphrase, wrapped as openssl wraps one."""
+    pad = 16 - len(plain) % 16
+    e = Cipher(algorithms.AES(hashlib.pbkdf2_hmac("sha256", passphrase.encode(), SALT, ROUNDS, 32)),
+               modes.CBC(IV)).encryptor()
+    return wrapped(e.update(plain + bytes([pad]) * pad) + e.finalize())
 
 
 # ---- the key file ----------------------------------------------------------------
@@ -138,6 +167,88 @@ def test_a_seed_that_does_not_make_the_key_beside_it_is_damage_not_another_key()
         key[at] ^= 1
         p = problem(pem_of(private_key_info(der(0x30, der(0x04, seed) + der(0x04, bytes(key))))))
         assert p.kind == "not a key" and "damaged" in str(p)
+
+
+def test_a_seed_alone_has_nothing_to_be_held_to_so_its_public_half_is_what_tells():
+    """Any 32 bytes are a seed. A file that holds the seed alone opens as another key when a
+    byte of the seed is changed, locked or not, and nothing in the file says so: what signs
+    with the key first compares its public half with the one a grange remembers (grange_key.py
+    says so, and grange.put_statement() does it). The two keys never have the same public
+    half, so that tells."""
+    seed = bytes(range(32))
+    whole = grange_key.read(pem_of(private_key_info(der(0x80, seed))))
+    for at in (0, 15, 31):
+        changed = bytearray(seed)
+        changed[at] ^= 1
+        other = grange_key.read(pem_of(private_key_info(der(0x80, bytes(changed)))))
+        assert other.public != whole.public
+    private = mldsa.MLDSA44PrivateKey.from_seed_bytes(seed)
+    locked = private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                   serialization.BestAvailableEncryption(b"hay"))
+    assert grange_key.read(locked, "hay").public == whole.public
+    body = base64.b64decode(b"".join(locked.splitlines()[1:-1]))
+    opened = set()
+    for i in range(len(body) - 64, len(body)):          # the encrypted key: four blocks of 16
+        try:
+            opened.add(grange_key.read(pem_of(body[:i] + bytes([body[i] ^ 0x55]) + body[i + 1:],
+                                              "ENCRYPTED PRIVATE KEY"), "hay").public)
+        except KeyProblem as e:
+            assert e.kind in ("not a key", "wrong passphrase")
+    assert opened and whole.public not in opened        # some open, each as a key that is not this one
+
+
+def test_a_copy_whose_library_has_no_ml_dsa_says_so_of_a_key_and_never_raises(monkeypatch, tmp_path):
+    """The cryptography library has ML-DSA-44 only where the OpenSSL it was built on does, 3.5
+    and later, and elsewhere refuses with an error of its own, which is no ValueError. Opening
+    a key let that error out. It is a problem of a kind of its own: the file is a good key,
+    and it is this copy of agent-farm that cannot use one."""
+    def none(cls, seed):
+        raise UnsupportedAlgorithm("ML-DSA-44 is not supported by this backend.")
+    monkeypatch.setattr(mldsa.MLDSA44PrivateKey, "from_seed_bytes", classmethod(none))
+    plain = pem_of(private_key_info(der(0x80, bytes(range(32)))))
+    for p in (problem(PEM, PASSPHRASE), problem(plain), problem(plain, "a passphrase it does not need")):
+        assert p.kind == "unsupported" and str(p) == grange_key.NO_ML_DSA
+    path = tmp_path / "barn-private.pem"
+    path.write_bytes(PEM)
+    with pytest.raises(KeyProblem) as e:
+        grange_key.load(path, PASSPHRASE)
+    assert e.value.kind == "unsupported"
+    assert problem(PEM).kind == "locked" and problem(PEM, "not it").kind == "wrong passphrase"     # as before
+    assert problem(pem_of(private_key_info(bytes(32), oid="2b6570"))).kind == "not a key"
+
+
+UNREAD_FORMS = {        # an ML-DSA-44 key each one, in a form some tool writes and agent-farm does not read
+    "the seed with nothing around it": bytes(range(32)),
+    "the long key with nothing around it": bytes(grange_key.EXPANDED_BYTES),
+    "a seed that is too short": der(0x80, bytes(range(31))),
+    "a seed under another tag": der(0x0c, bytes(range(32))),
+    "a long key that is too short beside the seed": der(0x30, der(0x04, bytes(range(32))) + der(0x04, bytes(2559))),
+    "two things where one belongs": der(0x80, bytes(range(32))) + der(0x80, bytes(range(32))),
+}
+
+
+@pytest.mark.parametrize("which", UNREAD_FORMS)
+def test_a_key_in_a_form_that_is_not_read_is_not_a_wrong_passphrase(which):
+    """A file that opens with its passphrase and names itself an ML-DSA-44 key had the right
+    passphrase, whatever comes after the name. Called wrong, it would be typed again without
+    end. It is said as the same file is said with no passphrase on it."""
+    info = private_key_info(UNREAD_FORMS[which])
+    plain, under = problem(pem_of(info)), problem(locked(info, "hay"), "hay")
+    assert (plain.kind, str(plain)) == (under.kind, str(under))
+    assert under.kind == "not a key" and "a form agent-farm does not read" in str(under)
+    assert problem(locked(info, "hay"), "straw").kind == "wrong passphrase"
+    assert problem(locked(info, "hay")).kind == "locked"
+
+
+def test_the_wrapper_these_tests_make_is_one_agent_farm_opens():
+    seed = bytes(range(32))
+    key = grange_key.read(locked(private_key_info(der(0x80, seed)), "pâté"), "pâté")
+    assert key.public == grange_key.Key(mldsa.MLDSA44PrivateKey.from_seed_bytes(seed)).public
+    whole = private_key_info(der(0x04, bytes(grange_key.EXPANDED_BYTES)))      # the long key alone, as before
+    assert "without the seed" in str(problem(locked(whole, "hay"), "hay"))
+    other = private_key_info(bytes(32), oid="2b6570")                         # another kind of key, as before
+    assert str(problem(locked(other, "hay"), "hay")) == "it is not an ML-DSA-44 key"
+    assert problem(locked(b"not a key at all", "hay"), "hay").kind == "wrong passphrase"   # what a wrong one leaves
 
 
 def test_a_key_written_without_its_seed_is_refused_and_says_why():
@@ -258,6 +369,39 @@ def test_a_file_locked_some_other_way_is_refused_at_once_whatever_work_it_asks_f
     assert p.kind == "not a key" and "make new-key" in str(p)
 
 
+LAID_OUT_ANOTHER_WAY = {    # each a way agent-farm does not open, with what follows its name as that way has it
+    "AES-256-GCM, with its nonce and the length of its tag":
+        dict(cipher=named("60864801650304012e", der(0x30, der(0x04, bytes(12)) + der(0x02, b"\x10")))),
+    "a cipher with nothing after its name": dict(cipher=named("60864801650304012e")),
+    "scrypt, with its four numbers":
+        dict(kdf=named("2b06010401da47040b", der(0x30, der(0x04, SALT) + der(0x02, b"\x40\x00")
+                                                 + der(0x02, b"\x08") + der(0x02, b"\x01")))),
+    "a way from passphrase to key with nothing after its name": dict(kdf=named("2b06010401da47040b", der(0x05, b""))),
+    "another scheme with nothing after its name": dict(scheme=named("2a864886f70d010503", der(0x05, b""))),
+    "another scheme, and no more": dict(scheme=named("2a864886f70d010503")),
+}
+
+
+@pytest.mark.parametrize("which", LAID_OUT_ANOTHER_WAY)
+def test_a_way_of_locking_is_known_by_its_name_before_what_follows_the_name_is_read(monkeypatch, which):
+    """Above, one name is changed for another and what follows it is left as CBC's or PBKDF2's.
+    A real file locked another way has that way's own things after the name, and is told the
+    same: locked another way than make new-key's, and no work done on it."""
+    monkeypatch.setattr(grange_key.hashlib, "pbkdf2_hmac", lambda *a: pytest.fail("worked on it"))
+    p = problem(wrapped(bytes(64), **LAID_OUT_ANOTHER_WAY[which]), "hay")
+    assert p.kind == "not a key" and "make new-key" in str(p)
+
+
+def test_what_names_no_way_of_locking_holds_no_private_key():
+    for how in (der(0x30, b""), der(0x30, der(0x04, b"no name")), der(0x04, b"not a list")):
+        assert str(problem(wrapped(bytes(64), scheme=how), "hay")) == "it does not hold a private key"
+    for part in (dict(kdf=der(0x30, b"")), dict(cipher=der(0x30, der(0x04, IV)))):
+        assert str(problem(wrapped(bytes(64), **part), "hay")) == "it does not hold a private key"
+    for part in (dict(kdf=named("2a864886f70d01050c")),                        # PBKDF2 and AES-256-CBC by name,
+                 dict(cipher=named("60864801650304012a", der(0x02, b"\x10")))):  # with what follows not theirs
+        assert str(problem(wrapped(bytes(64), **part), "hay")) == "it does not hold a private key"
+
+
 def test_the_key_module_never_asks_the_library_to_read_a_file():
     """Signing and AES are the library's; reading what a file holds is done here, with limits."""
     source = Path(grange_key.__file__).read_text()
@@ -291,6 +435,21 @@ def test_loading_a_file(tmp_path):
     with pytest.raises(KeyProblem) as e:
         grange_key.load(path, PASSPHRASE)
     assert e.value.kind == "not a key" and "long" in str(e.value)
+
+
+@pytest.mark.parametrize("name", ["barn\0-private.pem", "\0", "barn\ud800-private.pem"])
+def test_a_name_no_file_can_have_is_a_problem_with_a_name_never_an_error(tmp_path, name):
+    """A NUL comes along unseen in text that is pasted. Python turns such a name away itself,
+    before the system is asked, with an error that is not the system's."""
+    for path in (tmp_path / name, str(tmp_path / name), Path(name)):
+        with pytest.raises(KeyProblem) as e:
+            grange_key.load(path, PASSPHRASE)
+        assert e.value.kind == "unreadable" and str(e.value) == "that is not a name a file can have"
+    with pytest.raises(KeyProblem) as e:                # as the settings would name it
+        grange_key.load(grange_key.key_file("default", "mira-barn", f"~/keys/{name}"), PASSPHRASE)
+    assert e.value.kind == "unreadable"
+    key, why = REAL_OPEN_KEY(tmp_path / name, PASSPHRASE, lambda: pytest.fail("the store was asked"))
+    assert key is None and why.kind == "unreadable"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")

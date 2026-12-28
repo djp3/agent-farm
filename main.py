@@ -2899,7 +2899,8 @@ class AgentFarm(App):
         if self.grange_key_problem is not None:
             kind = self.grange_key_problem.kind
             return ("no key file" if kind == "missing" else
-                    "passphrase needed" if kind in ("locked", "wrong passphrase") else "key file unusable"), YELLOW
+                    "passphrase needed" if kind in ("locked", "wrong passphrase") else
+                    "cannot sign" if kind == "unsupported" else "key file unusable"), YELLOW
         if r is None:
             return "sending…", "dim"
         if r.kind == "accepted":
@@ -3278,15 +3279,17 @@ class AgentFarm(App):
         on, when the settings name another lead agent or file, and every RETRY_S while there
         is no file there or not one that can be used, so that a file put in place is found. A
         file that needs a passphrase it was not given waits for one (try_grange_passphrase),
-        and a key that its entry file says is not the one wanted waits for the settings to
-        name another id or file (grange_key.MISFITS): opening it again would come to the same."""
+        a key that its entry file says is not the one wanted waits for the settings to name
+        another id or file (grange_key.MISFITS): opening it again would come to the same. And
+        a copy of agent-farm that cannot sign is not asked again: no file changes that."""
         wanted = self._grange_wanted()
         if wanted != self._grange_key_for:
             self._grange_key_for, self.grange_lead, self.grange_key_problem = wanted, None, None
             self._grange_key_again = now
         problem = self.grange_key_problem
         if self.grange_lead is not None or self._grange_key_busy or now < self._grange_key_again \
-                or (problem is not None and problem.kind in ("locked", "wrong passphrase", *grange_key.MISFITS)):
+                or (problem is not None
+                    and problem.kind in ("locked", "wrong passphrase", "unsupported", *grange_key.MISFITS)):
             return
         self._grange_key_busy, self._grange_key_again = True, now + grange.RETRY_S
         self.open_grange_key(wanted, self._grange_passphrase)

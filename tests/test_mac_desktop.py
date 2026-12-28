@@ -22,6 +22,7 @@ import psutil
 import pytest
 
 import collector
+import linux_desktop
 import mac_desktop
 from desktop import Proc
 from mac_desktop import ITerm2Map
@@ -799,11 +800,46 @@ def test_a_secret_goes_to_security_on_its_standard_input_as_hex_never_on_a_comma
     assert kwargs["input"].count("\n") == 1 and "pâté" not in kwargs["input"]
 
 
-@pytest.mark.parametrize("name", ["", "two words", 'a"b', "a;b", "a\nb", "a\\b", "$HOME", "ü", "a" * 201])
+@pytest.mark.parametrize("name", ["", "two words", 'a"b', "a;b", "a\nb", "a\\b", "$HOME", "ü", "a" * 201,
+                                  "-barn", "--help", "-", ".barn", "/barn"])
 def test_a_name_that_would_not_go_into_a_command_as_one_word_is_refused_unrun(monkeypatch, name):
+    """Nor one that could be read as an option: a name begins with a letter or a digit."""
     calls = _security(monkeypatch)
     assert REAL_KEEP_SECRET(name, "hay") != "" and REAL_READ_SECRET(name)[0] == ()
     assert REAL_KEEP_SECRET("grange-key/default/mira-barn", "") != ""       # and nothing is not a secret
+    assert calls == []
+
+
+def test_the_names_agent_farm_keeps_secrets_under_are_names_a_secret_can_have(monkeypatch):
+    calls = _security(monkeypatch)
+    for name in ("grange-key/default/mira-barn", "a" * 200, "9-lives", "a.b_c/d-e", "a"):
+        assert REAL_KEEP_SECRET(name, "hay") == "", name
+    assert len(calls) == 5
+    assert mac_desktop.SECRET_NAME.pattern == linux_desktop.SECRET_NAME.pattern      # one rule for both
+
+
+def test_a_secret_too_long_for_one_line_of_securitys_is_refused_unrun(monkeypatch):
+    """`security -i` takes 4095 characters of a line and runs the rest as another command: the
+    first part of a longer secret would be kept, in place of the one there, and the rest fail."""
+    name = "grange-key/default/mira-barn"
+    calls = _security(monkeypatch)
+    room = (4095 - len(f"add-generic-password -U -s agent-farm -a {name} -X \n")) // 2
+    assert room > 1900
+    assert REAL_KEEP_SECRET(name, "h" * room) == ""
+    [(_, kwargs)] = calls
+    assert len(kwargs["input"]) <= 4095 and kwargs["input"].count("\n") == 1
+    assert REAL_KEEP_SECRET(name, "h" * (room + 1)) == "it is too long for the Keychain to keep"
+    assert REAL_KEEP_SECRET(name, "牧" * (room // 3 + 1)) == "it is too long for the Keychain to keep"   # bytes count
+    assert REAL_KEEP_SECRET(name, "牧" * 1024) == "it is too long for the Keychain to keep"   # all the field takes
+    assert REAL_KEEP_SECRET(name, "h" * 1024) == ""                                # and as many plain letters fit
+    assert REAL_KEEP_SECRET("a" * 200, "h" * 1900) == ""                           # the longest name has room
+    assert len(calls) == 3
+
+
+def test_a_secret_that_cannot_be_written_is_said_not_raised(monkeypatch):
+    """Half of a character that takes two, by itself, has no UTF-8."""
+    calls = _security(monkeypatch)
+    assert REAL_KEEP_SECRET("grange-key/default/mira-barn", "hay\ud800") == "it holds a character that cannot be written"
     assert calls == []
 
 
@@ -831,6 +867,31 @@ def test_a_secret_is_read_back_in_each_form_security_may_print_it(monkeypatch):
     assert REAL_READ_SECRET("grange-key/default/mira-barn")[0] == ("cafe",)
     _security(monkeypatch, out="abc\n")                                # an odd count is not hex of anything
     assert REAL_READ_SECRET("grange-key/default/mira-barn")[0] == ("abc",)
+
+
+def test_keeping_a_secret_waits_for_the_keychain_as_long_as_reading_one_does(monkeypatch):
+    """A locked Keychain asks for its password before a secret is kept as much as before one is
+    read. Keeping gave up after half a minute where reading waited two, so a user who took
+    longer over the same dialog was told the Keychain did not answer, and nothing was kept."""
+    calls = _security(monkeypatch, out="hay\n")
+    assert REAL_KEEP_SECRET("grange-key/default/mira-barn", "hay") == ""
+    assert REAL_READ_SECRET("grange-key/default/mira-barn") == (("hay",), "")
+    (_, keeping), (_, reading) = calls
+    assert keeping["timeout"] == reading["timeout"] == mac_desktop.SECRET_TIMEOUT_S >= 120
+
+    def never(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+    monkeypatch.setattr(mac_desktop.subprocess, "run", never)
+    assert REAL_KEEP_SECRET("grange-key/default/mira-barn", "hay") == "the Keychain did not answer"
+    assert REAL_READ_SECRET("grange-key/default/mira-barn") == ((), "the Keychain did not answer")
+
+
+@pytest.mark.parametrize("printed", ["\n", ""])
+def test_a_keychain_item_with_nothing_in_it_is_no_secret(monkeypatch, printed):
+    """An item whose password was emptied (in Keychain Access, say): `security` prints an empty
+    line and ends well. A store that holds none gives no form at all, and says why."""
+    _security(monkeypatch, out=printed)
+    assert REAL_READ_SECRET("grange-key/default/mira-barn") == ((), "the Keychain holds none")
 
 
 def test_no_secret_kept_and_a_keychain_that_would_not_give_it_are_told_apart(monkeypatch):
