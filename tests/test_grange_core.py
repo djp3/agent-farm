@@ -3,7 +3,8 @@ the core that was built for the Mac app and for the Linux package (AGENT_FARM_CO
 The other tests run on the Python they are run with. What the core carries is another matter:
 the Linux one has the OpenSSL of Ubuntu 24.04 beside it, which cannot reach a grange, and has to
 use the one inside the cryptography library. It runs in a home folder of its own, with made-up
-names and a key made for the run, and reaches nothing but a grange of ours."""
+names and a key made for the run, and is told to leave this Mac's iTerm2 alone, which conftest
+cannot see to in a program of its own. So it reaches nothing but a grange of ours."""
 import fcntl
 import json
 import os
@@ -38,7 +39,7 @@ def test_the_program_reports_to_a_grange_over_its_encrypted_port(tmp_path):
         "grange_key_file": str(tmp_path / "mira-barn-private.pem"),
         "grange_tls_keys": {f"127.0.0.1:{g.port}": HELD}}))
     env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "TERM": "xterm-256color", "LANG": "en_US.UTF-8",
-           "AGENT_FARM_SETTINGS": str(settings), "PYTHONDONTWRITEBYTECODE": "1"}
+           "AGENT_FARM_SETTINGS": str(settings), "AGENT_FARM_ITERM2": "off", "PYTHONDONTWRITEBYTECODE": "1"}
     ours, theirs = pty.openpty()
     fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
     shown = b""

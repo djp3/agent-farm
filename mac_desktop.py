@@ -272,9 +272,15 @@ ITERM_STEADY_S = 60.0
 ITERM_FOCUS_S = 3.0
 
 
+ITERM_ENV = "AGENT_FARM_ITERM2"  # "off" leaves iTerm2 alone, for a test that runs the whole program
+
+
 def iterm_running() -> bool:
     """Whether iTerm2 is running, from the process table: asking it through AppleScript would
-    itself start an app, and a `tell` would start iTerm2."""
+    itself start an app, and a `tell` would start iTerm2. With ITERM_ENV off it is taken not
+    to be, so it is asked for no pass and nothing connects to it."""
+    if os.environ.get(ITERM_ENV) == "off":
+        return False
     return any(p.name == "iTerm2" for p in MacDesktop().process_table())
 
 
