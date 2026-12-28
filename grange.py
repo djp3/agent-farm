@@ -107,6 +107,7 @@ KINDS = ("accepted", "out of date", "not running", "no answer", "refused",
 # for its address, or another was confirmed. Nothing was sent, and nothing is until a person has
 # seen to it, so these are no answers of the grange's and are never in the history.
 NOT_CONFIRMED, KEY_CHANGED = "not confirmed", "key changed"
+NO_TLS = "does not speak TLS"           # one that is "too old", or no grange: this is all that is known of it
 # Why a grange refused, as it says it (agent-grange's R5.42): a code under REASON beside the
 # words under "error", with each number the refusal speaks of in a field of its own. These
 # are the ones a statement or a view can get that agent-farm does something about; any
@@ -695,9 +696,9 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
     except grange_tls.NotHeld as e:
         lead.key_serial = None
         return Reply(None, str(e), found=KEY_CHANGED if e.held else NOT_CONFIRMED, shown=e.shown)
-    except grange_tls.NotEncrypted:
+    except grange_tls.NotEncrypted:         # a grange from before 1.5.0, or the port of something else
         lead.key_serial = None
-        return Reply(None, found="too old")
+        return Reply(None, NO_TLS, found="too old")
 
 
 def _put(port: int, lead: Lead, agents: list[dict], stands_s: float, limit: float | None, last: bool,
@@ -1027,6 +1028,9 @@ class Reporter:
                 log.info("agent-grange %s took the statement", where)
             elif reply.kind == "not running":
                 log.info("no agent-grange %s; trying every %g s", where, RETRY_S)
+            elif reply.problem == NO_TLS:
+                log.warning("what answers %s %s, and is sent nothing: it is a grange older than agent-grange "
+                            "1.5.0, or that is not the grange's port", where, NO_TLS)
             elif said:                      # these say which lead agent, so the log has its own words
                 log.warning("agent-grange %s %s", where, said)
             elif reply.kind == "refused":   # in the grange's words, which can say it too: only its code
@@ -1066,6 +1070,9 @@ class Reporter:
                     f"not its port. {again}")
         if r.kind == "out of date":
             return f"On, but the grange takes nothing until make update brings it up to date. {again}"
+        if r.problem == NO_TLS:
+            return (f"On, but what answers {'on' if here else 'at'} {to} {NO_TLS}. Either it is a grange older than "
+                    f"agent-grange 1.5.0 (make update brings it up to date), or that is not the grange's port. {again}")
         if r.kind == "too old":
             return (f"On, but {grange} is older than agent-grange 1.5.0, the first whose port is "
                     f"encrypted (make update brings it up to date). {again}")

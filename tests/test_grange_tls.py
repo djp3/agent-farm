@@ -11,6 +11,7 @@ import os
 import socket
 import threading
 import time
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -231,10 +232,31 @@ def test_a_grange_that_speaks_plain_http_is_too_old_and_is_sent_nothing():
     reply = PUT(server.server_address[1], who, AGENTS, held=HELD)
     server.shutdown()
     server.server_close()
-    assert reply == grange.Reply(None, found="too old") and reply.kind == "too old"
+    assert reply == grange.Reply(None, grange.NO_TLS, found="too old") and reply.kind == "too old"
     assert who.key_serial is None
     [hello] = asked
     assert hello[0] == 0x16 and b"HTTP" not in hello and b"mira-barn" not in hello
+
+
+def test_a_port_that_is_an_ssh_servers_is_not_said_to_be_an_old_grange_and_no_more(answering, farm, caplog, monkeypatch):
+    port, _ = answering(lambda sock, got: (sock.sendall(b"SSH-2.0-barn\r\n"), sock.recv(65536)))
+    app, _ = farm(types.SimpleNamespace(port=port))
+
+    async def steps(app, pilot):
+        await _until(pilot, lambda: app.grange.reply is not None)
+        assert app.grange_words() == (
+            f"On, but what answers on port {port} does not speak TLS. Either it is a grange older than agent-grange "
+            "1.5.0 (make update brings it up to date), or that is not the grange's port. Trying again every 20 s.")
+        assert app._grange_now() == ("not encrypted", main.YELLOW)
+
+    _run(app, steps)
+    status = grange.Reporter()
+    monkeypatch.setattr(logging.getLogger("agent_farm"), "propagate", True)      # the app's log stops there
+    with caplog.at_level(logging.INFO, logger="agent_farm.grange"):
+        status.done(grange.Reply(None, grange.NO_TLS, found="too old"), 1.0, 7788, "barn.local")
+    assert [r.getMessage() for r in caplog.records][-1] == (
+        "what answers on another computer, port 7788 does not speak TLS, and is sent nothing: it is a grange older "
+        "than agent-grange 1.5.0, or that is not the grange's port")
 
 
 @pytest.mark.parametrize("says", [b"HTTP/1.0 400 Bad Request\r\n\r\n", b"<!DOCTYPE HTML>\n<html>", b"SSH-2.0-barn\r\n"])

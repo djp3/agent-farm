@@ -3031,7 +3031,7 @@ class AgentFarm(App):
         if r.kind == "accepted":
             n = self.grange.count
             return f"{n} session{'' if n == 1 else 's'}", ""
-        return r.kind, GRANGE_LOOK.get(r.kind, RED)
+        return ("not encrypted" if r.problem == grange.NO_TLS else r.kind), GRANGE_LOOK.get(r.kind, RED)
 
     def action_toggle_usage(self) -> None:
         self.usage_forced = not self.usage_forced

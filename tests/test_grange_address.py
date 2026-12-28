@@ -281,6 +281,9 @@ def test_a_grange_here_is_named_by_its_port_and_one_elsewhere_by_its_address():
     (grange.Reply(404, found="too old"),
      "On, but the grange at barn.local:7791 is older than agent-grange 1.5.0, the first whose port "
      "is encrypted (make update brings it up to date). Trying again every 20 s."),
+    (grange.Reply(None, grange.NO_TLS, found="too old"),
+     "On, but what answers at barn.local:7791 does not speak TLS. Either it is a grange older than agent-grange "
+     "1.5.0 (make update brings it up to date), or that is not the grange's port. Trying again every 20 s."),
 ])
 def test_the_status_line_names_a_grange_elsewhere_by_its_address(reply, words):
     status = grange.Reporter()

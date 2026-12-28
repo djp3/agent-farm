@@ -374,7 +374,8 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
     that nobody has confirmed or that is not the one confirmed. On the grange's
     side: none is running (`make up` in agent-grange starts it), or nothing answers at the
     address you gave;
-    it is out of date, or older than 1.5.0 (`make update`); it does not carry your
+    it is out of date, or older than 1.5.0 (`make update`), or the port is some other
+    server's, which cannot be told from such an old grange; it does not carry your
     group; it remembers no key for this computer yet, which your super user sends with
     `make new-key` or `make reload-key`; it remembers another key than the one in your
     key file; or its clock and this computer's differ, by how much. agent-farm keeps trying
