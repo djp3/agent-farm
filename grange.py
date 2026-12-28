@@ -81,6 +81,9 @@ RETRY_S = 20.0          # and one it did not take is tried again after this
 FAREWELL_S = 30.0       # the life of the empty statement that turning reporting off sends
 QUIT_LIMIT_S = 1.0      # and the time that statement gets on the way out, when agent-farm quits
 LEFT = "nothing is signed after the statement on the way out"    # Reply.problem for a push it overtook
+AHEAD_MAX_MS = 100 * 365 * 86_400_000   # no statement serial is signed further past this computer's clock: 100 years
+AHEAD = ("the grange names a serial over 100 years ahead of this computer's clock, "
+         "and nothing is signed past that")                      # Reply.problem for a push not signed for it
 TIMEOUT_S = 3.0         # for one request in all: connecting, sending and the whole answer
 LOOKUP_GRACE_S = 0.25   # past that, how long a request to a host's name is waited for before it is given up
 FIRST_KEY_SERIAL = 1    # of the first key a super user signs: what a call is signed with before a grange has said
@@ -352,13 +355,15 @@ def _call(port: int, method: str, path: str, body: bytes | None = None,
     `limit` (TIMEOUT_S when none is given) bounds the whole request, not just each wait: a
     timer shuts the connection down when it runs out, which wakes a read that is blocked on
     it, so a grange that answers a byte at a time can't hold the push (and so every push after
-    it, one being out at a time).
+    it, one being out at a time). The addresses of a name have that time between them to be
+    connected to (_Connection), so one that gives no answer leaves time for the next.
 
     A host's name has to be looked up before there is a connection to shut down, and the
     system's lookup takes as long as it takes: half a minute, where the name server does not
     answer. So a request to a name runs on a thread of its own, and is given up when the
-    limit has passed. The thread ends by itself, and whatever it gets then is dropped. An IP
-    address is looked up nowhere, and its request runs here."""
+    limit has passed. The thread ends by itself, and whatever it gets then is dropped: a name
+    found, or a connection made, after the limit has passed is sent nothing (_request()). An
+    IP address is looked up nowhere, and its request runs here."""
     limit = TIMEOUT_S if limit is None else limit
     if address.is_number(host):
         return _request(host, port, method, path, body, most, limit, signed)
@@ -370,10 +375,48 @@ def _call(port: int, method: str, path: str, body: bytes | None = None,
     return got[0] if got else (None, b"", f"no answer in {limit:g} s")
 
 
+class _Connection(http.client.HTTPConnection):
+    """A connection whose connecting gives the addresses of a host's name the call's time
+    between them. http.client's own gives each address the whole of it, so a name whose first
+    address gives no answer (an IPv6 address a firewall drops, beside an IPv4 one that works)
+    has none left when the second is reached, and the grange there is never reported to. Here
+    each address in turn gets an even share of what is left of the limit, which counts from
+    before the name is looked up: the last gets all that remains, and one that fails at once
+    (refused, no route) costs the others nothing."""
+
+    def __init__(self, host: str, port: int, limit: float) -> None:
+        super().__init__(host, port, timeout=limit)
+        self.until = time.monotonic() + limit
+
+    def connect(self) -> None:
+        found = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        failed: OSError | None = None
+        for n, (family, kind, proto, _, where) in enumerate(found):
+            left = self.until - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            sock = socket.socket(family, kind, proto)
+            try:
+                sock.settimeout(left / (len(found) - n))
+                sock.connect(where)
+            except OSError as e:            # the last one's is the call's, as http.client has it
+                sock.close()
+                failed = e
+                continue
+            sock.settimeout(self.timeout)   # for each wait from here on, as http.client sets it
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)     # and this, as it does
+            except OSError:
+                pass
+            self.sock = sock
+            return
+        raise failed or OSError("no address to connect to")
+
+
 def _request(host: str, port: int, method: str, path: str, body: bytes | None, most: int, limit: float,
              signed: dict[str, str] | None) -> tuple[int | None, bytes, str]:
     """_call()'s request, on whichever thread it runs."""
-    conn = http.client.HTTPConnection(host, port, timeout=limit)
+    conn = _Connection(host, port, limit)
     late, lock = threading.Event(), threading.Lock()
 
     def cut() -> None:
@@ -392,9 +435,14 @@ def _request(host: str, port: int, method: str, path: str, body: bytes | None, m
     if body is not None:
         headers["Content-Type"] = "application/json"
     try:
-        conn.request(method, path, body=body, headers=headers)
-        if late.is_set():               # ran out while connecting, before there was a socket to cut
+        # The lookup and the connecting come first, by themselves: there is no socket to cut
+        # until they are over, so the timer cannot end them. A call that has run out by then
+        # is sent nowhere. It has been answered as one that got no answer, or is about to be,
+        # and a statement sent after that would stand at a grange the status calls unreached.
+        conn.connect()
+        if late.is_set():
             raise TimeoutError
+        conn.request(method, path, body=body, headers=headers)
         r = conn.getresponse()
         data = r.read(most + 1)
     except ConnectionRefusedError:
@@ -601,6 +649,15 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
     newest the grange has taken, whichever is highest, so a restart, a clock set back and a
     grange that has taken a later one are all the same case.
 
+    What a grange says it has taken is its word, unsigned, and when the grange is on another
+    computer anyone on the way can say it instead. Signed past on trust, one answer naming a
+    serial just short of the largest there is (grange_key.SERIAL_MAX) would have this lead
+    agent sign the last serials it has, and a grange that took one of them would take nothing
+    later under the key: only a new key would let it report again. So no serial is signed
+    further than AHEAD_MAX_MS past this computer's clock. That leaves room for any clock that
+    was once wrong, and the serials run to some 285,000 years. Such a push is answered with
+    AHEAD, what the grange named is not kept, and the next push begins by asking again.
+
     The put is a call, and signed as one beside the statement's own signature (_ask()),
     under the same key serial. A grange of 1.4.0 checks the call first, and refuses it with
     401 for what it would have refused the statement for: its group, its key, its time.
@@ -633,6 +690,9 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
             lead.left = lead.left or last
             now = int(time.time() * 1000)
             serial = max(now, lead.last_serial + 1, taken + 1)
+            if serial > now + AHEAD_MAX_MS:     # only what a grange named can put it there
+                lead.key_serial = None
+                return Reply(None, AHEAD)
             try:
                 body = grange_key.statement(lead.key, lead.group, lead.lead_agent, key_serial, serial,
                                             now + int(stands_s * 1000), agents)
@@ -654,8 +714,9 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
         if reason == NOT_NEWER and said.get("key_serial_taken") == key_serial \
                 and _whole(said.get("statement_serial_taken")):
             taken, again = said["statement_serial_taken"], True     # sign past it
-            with lead._lock:
-                lead.last_serial = max(lead.last_serial, taken)
+            if taken <= now + AHEAD_MAX_MS:     # one further ahead is not signed past, so not kept either
+                with lead._lock:
+                    lead.last_serial = max(lead.last_serial, taken)
         elif reason in ABOUT_THE_KEY or reason == NOT_NEWER:
             key_serial = lead.key_serial = None         # ask what it holds, and sign by that
             again = True
@@ -916,7 +977,7 @@ class Reporter:
             return f"On, but {grange} {r.problem}. {again}"
         if r.kind == "refused":
             return f"On, but the grange refused the statement ({r.code}: {r.problem}). {again}"
-        if here:
+        if here or r.problem == AHEAD:      # the grange answered: its port is open
             return f"On, but the push to {to} failed ({r.problem}). {again}"
         return (f"On, but the push to {to} failed ({r.problem}). A grange on another computer has to "
                 f"have opened its port to this one. {again}")
