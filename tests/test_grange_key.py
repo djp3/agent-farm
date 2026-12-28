@@ -461,7 +461,7 @@ def test_openssl_checks_a_statement_signed_here(tmp_path):
     assert check("other") != 0
 
 
-# ---- a signed call (agent-grange's requirements for 1.4.0, R5.44 and R5.45) ---------------
+# ---- a signed call (agent-grange's requirements for 1.3.0, R5.44 and R5.45) ---------------
 
 def test_the_text_a_calls_signature_covers_is_nine_lines_as_the_requirements_write_them():
     """The requirements' own example, a read at 09:00:00 UTC on 2026-12-27, signed here as a

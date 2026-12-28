@@ -26,10 +26,10 @@ signed under the group and the key serial the entry gives (Lead), and one whose 
 it is another agent's key signs nothing (fitting()).
 
 Every call is signed, the two that only read as well as the put (_ask(); section 5.7 of
-agent-grange's requirements for 1.4.0): a grange whose port can be reached from other
+agent-grange's requirements for 1.3.0): a grange whose port can be reached from other
 computers answers nothing that does not carry the signature of a key it can check. The key
 is the lead agent's own, the one its statements are signed with, so agent-farm holds no
-other. A grange of 1.2.0 or 1.3.0 passes the signature over, and answers as it always did.
+other. A grange of 1.2.0 passes the signature over, and answers as it always did.
 
 Python's re has no time limit, and some patterns backtrack catastrophically: (a+)+b on a
 long run of a's tries every way to split it. So every search here runs under a timer
@@ -109,7 +109,7 @@ SIGNATURE_INVALID = "signature_invalid"
 EXPIRED = "expired"                                 # these two with "expires_at" and "grange_clock"
 TOO_FAR_AHEAD = "expires_too_far_ahead"
 NOT_NEWER = "not_newer"                             # with "key_serial_taken" and "statement_serial_taken"
-# Why a grange of 1.4.0 refuses a call for its signature (401), before it looks at what was
+# Why a grange of 1.3.0 refuses a call for its signature (401), before it looks at what was
 # asked. Those above that are about the group or the key come this way too, with that status.
 SIGNED_TOO_LONG_AGO = "signed_too_long_ago"         # these two with "signed_at" and "grange_clock"
 SIGNED_TOO_FAR_AHEAD = "signed_too_far_ahead"
@@ -511,7 +511,7 @@ def look(port: int, lead: Lead, limit: float | None = None, host: str = HOST) ->
 
     The asking is a call, and signed like any other, under a key serial: the one this grange
     last named (`lead.call_serial`), which before it has named any is that of a first key. A
-    grange of 1.4.0 that remembers another serial says which, and the call is signed again
+    grange of 1.3.0 that remembers another serial says which, and the call is signed again
     with that, once. An older grange passes the serial over, and what it answers gives it."""
     group, lead_agent = lead.group, lead.lead_agent
     path = f"/v1/mesh/gossip?lead_agent={lead_agent}&group={group}"
@@ -669,7 +669,7 @@ def put_statement(port: int, lead: Lead, agents: list[dict], stands_s: float = L
     AHEAD, what the grange named is not kept, and the next push begins by asking again.
 
     The put is a call, and signed as one beside the statement's own signature (_ask()),
-    under the same key serial. A grange of 1.4.0 checks the call first, and refuses it with
+    under the same key serial. A grange of 1.3.0 checks the call first, and refuses it with
     401 for what it would have refused the statement for: its group, its key, its time.
 
     A refusal says why as a code (_refused()). Two kinds are put right here and now, once,

@@ -18,9 +18,9 @@ refused, never handed to the library to try: make new-key writes no other, and t
 does whatever work such a file asks of it (_other_wrapper()).
 
 Every call to a grange is signed as well, the ones that only read included (call_text() and
-call_headers()): a grange of 1.4.0 answers nothing else, since its port may be opened to
-other computers. That is section 5.7 of agent-grange's requirements for 1.4.0; every name
-it gives is in the constants below, so a change there is one here.
+call_headers()): a grange of 1.3.0 answers nothing else, which is what lets a later release
+open its port to other computers. That is section 5.7 of agent-grange's requirements for
+1.3.0; every name it gives is in the constants below, so a change there is one here.
 
 Beside the key file lies its entry file, <id>-entry-<serial>.json (R8.16): the entry the super
 user signed for the key, which is no secret and says what the key is, its group, the kind of

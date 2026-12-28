@@ -398,10 +398,10 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
 
   While that runs the grange is at `127.0.0.1`, port `17788`.
 
-  A grange whose port is opened to other computers (agent-grange 1.4.0 and later) answers
-  only requests that are signed with a key it knows. agent-farm signs each of its requests
-  with the lead agent's key, the one it signs the lists with, and holds no other key. An
-  older grange passes that signature over.
+  From agent-grange 1.3.0 a grange answers only requests that are signed with a key it
+  knows, which is what lets a later release open its port to other computers. agent-farm
+  signs each of its requests with the lead agent's key, the one it signs the lists with, and
+  holds no other key. An older grange passes that signature over.
 
   What a signature does not do is hide anything. Outside a tunnel, your login and each
   session's name and state cross the network between the two computers as they are, not
