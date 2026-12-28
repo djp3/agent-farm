@@ -513,6 +513,59 @@ def test_when_the_confirmed_grange_is_back_the_sessions_go_again_by_themselves(s
     assert sum("is not the one confirmed" in r.getMessage() for r in caplog.records) == 1
 
 
+@pytest.mark.parametrize("how", ["g", "quit", "another grange", "g, and the other still answers"])
+def test_what_the_confirmed_grange_took_is_taken_back_after_another_key_was_shown(signed, farm, how):
+    """What it took stands for five minutes. The grange is the confirmed one again before it is
+    looked at again, and turning off, quitting and naming another take the sessions back there."""
+    g, elsewhere = signed(), signed()
+    app, _ = farm(g, grange_tls_keys={f"127.0.0.1:{g.port}": HELD})
+    name = "proj-12 fix tests"
+    app.collector.snapshot = lambda: [Instance(pid=101, session_id="s1", name=name, status="busy")]
+
+    async def steps(app, pilot):
+        nonlocal name
+        await _until(pilot, lambda: g.statements)
+        g.server.key, name = TlsKey(), "proj-13 other"
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        await pilot.pause(1.2)                           # snapshots go by, and nothing is sent or taken back
+        assert len(g.statements) == 1
+        if how.endswith("answers"):
+            over = g.server.over
+            await pilot.press("g")
+            await _until(pilot, lambda: g.server.over == over + 1)
+            await pilot.pause(1.2)
+            assert g.server.over == over + 1, "it is tried once"
+            return
+        g.server.key = TLS
+        if how == "g":
+            await pilot.press("g")
+        elif how == "another grange":
+            app.grange_goes_to("127.0.0.1", elsewhere.port)
+        if how != "quit":
+            await _until(pilot, lambda: len(g.statements) == 2)
+
+    _run(app, steps)
+    assert [len(s["agents"]) for s in g.statements] == ([1] if how.endswith("answers") else [1, 0])
+
+
+def test_quitting_does_not_wait_on_a_grange_where_nothing_of_ours_stands_any_more(signed, farm):
+    g = signed()
+    app, _ = farm(g, grange_tls_keys={f"127.0.0.1:{g.port}": HELD})
+    name, over = "proj-12 fix tests", 0
+    app.collector.snapshot = lambda: [Instance(pid=101, session_id="s1", name=name, status="busy")]
+
+    async def steps(app, pilot):
+        nonlocal name, over
+        await _until(pilot, lambda: g.statements)
+        g.server.key, name = TlsKey(), "proj-13 other"
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        app._grange_took_at -= grange.LIFETIME_S         # five minutes on, it has expired
+        over = g.server.over
+
+    _run(app, steps)
+    assert g.server.over == over
+
+
 def _told(app):
     return [n.message for n in app._notifications if "fingerprint" in n.message]
 

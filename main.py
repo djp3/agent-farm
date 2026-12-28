@@ -2554,6 +2554,7 @@ class AgentFarm(App):
         # it is held to its own or has not been asked. While there is one nothing is sent.
         self._grange_shown = ""
         self._grange_look_at = 0.0                # when one held to another key is looked at again (monotonic)
+        self._grange_took_at = 0.0                # when a grange last took a list, which then stands LIFETIME_S
         self._grange_told_until = 0.0             # when the notice of a fingerprint to see to goes (monotonic)
         self._grange_untold = False               # it came or went with the window out of sight
         # When reporting was on and how the grange answered, for the band under agents at work.
@@ -2667,16 +2668,19 @@ class AgentFarm(App):
         """On the way out: an empty statement with a short life, so the boards drop this
         computer's sessions at once instead of showing them until the last statement expires.
         Only when one of ours stands, and only to a grange that has been taking them: it gets
-        QUIT_LIMIT_S, and quitting never waits longer on a grange than that."""
+        QUIT_LIMIT_S, and quitting never waits longer on a grange than that. One that has shown
+        another key since is tried too, and is sent this only if the confirmed key is back. It
+        is asked first what it holds, so each of the two calls gets half the time."""
         lead, r = self._grange_signer, self.grange
-        if self._grange_gone or lead is None or lead.key_serial is None or not r.sent \
-                or r.reply is None or r.reply.kind != "accepted":
+        strange = bool(self._grange_shown) and 0 <= time.time() - self._grange_took_at < grange.LIFETIME_S
+        taking = r.reply is not None and r.reply.kind == "accepted" and lead is not None and lead.key_serial is not None
+        if self._grange_gone or lead is None or not r.sent or not (taking or strange):
             return
         self._grange_gone = True
         host, port = self._grange_sent_to or self.grange_at     # where the statement stands
         try:
-            grange.put_statement(port, lead, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S, last=True,
-                                 host=host, held=self._grange_held((host, port)))
+            grange.put_statement(port, lead, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S / (1 if taking else 2),
+                                 last=True, host=host, held=self._grange_held((host, port)))
             # `last`: a push that is out just now is not signed again past it
         except Exception:
             log.exception("the last statement to agent-grange failed")
@@ -3366,6 +3370,7 @@ class AgentFarm(App):
             return
         if held:
             del self.settings.grange_tls_keys[address.written(*at)]
+            self._grange_nothing_stands()
         else:
             self.settings.grange_tls_keys[address.written(*at)] = shown
         self._grange_shown = ""
@@ -3533,12 +3538,17 @@ class AgentFarm(App):
         # confirmed one is looked at again every RETRY_S, by the push that would go to it: that is
         # sent only if the confirmed key is back, and then all goes on as before.
         look = self._grange_held(self.grange_at) and time.monotonic() >= self._grange_look_at
-        lead = self.grange_lead if on and (look or not self._grange_shown) else None
+        waits = on and self._grange_shown and not look
+        lead = self.grange_lead if on else None
         # A statement of another lead agent, or of another key, stands, or one that went to
         # another grange than the one now named: that one is taken back first, by the key that
         # signed it and where it went, and the tick after begins with this one.
         moved = self._grange_sent_to is not None and self._grange_sent_to != self.grange_at
         other = lead is not None and self._grange_signer is not None and (self._grange_signer is not lead or moved)
+        if waits and not other:             # and turned off, or sent elsewhere, it is taken back as ever
+            if self.grange_history.stopped(now):
+                self.render_grange()
+            return
         if other:
             lead = None
         agents, matched = (grange.report(self.instances, s.grange_patterns, owner)
@@ -3584,6 +3594,8 @@ class AgentFarm(App):
             return
         self._grange_shown = ""                 # the confirmed key is back, or nothing shows another now
         now = time.time()
+        if reply.kind == "accepted":
+            self._grange_took_at = now
         self.grange.done(reply, now, at[1], at[0])
         # The empty list that turning off sends is not reporting, nor is an answer that comes
         # back after reporting was turned off.
@@ -3595,13 +3607,16 @@ class AgentFarm(App):
 
     def _grange_not_held(self, shown: str) -> None:
         """The grange showed a TLS key it is not held to, so nothing was sent. Nothing is, until
-        a person has compared it in Settings, or the key it is held to is back; and nothing of
-        ours is taken back there: whatever answers now is not known to be the grange that took
-        it, and what that one took expires. Looked at again and showing the same, it is no news."""
+        a person has compared it in Settings, or the key it is held to is back. What the one
+        that was confirmed took still stands there, and who signed it is kept, so that turning
+        off and quitting take it back if it is the one that answers then. Looked at again and
+        showing the same, it is no news."""
         news, self._grange_shown = shown != self._grange_shown, shown
         self._grange_look_at = time.monotonic() + grange.RETRY_S
-        self.grange.stopped()
-        self._grange_signer = self._grange_sent_to = None
+        if self._grange_held(self.grange_at):
+            self.grange.unsent()
+        else:
+            self._grange_nothing_stands()
         if not news:
             return
         host, port = self.grange_at
@@ -3617,6 +3632,11 @@ class AgentFarm(App):
             self.screen._show_grange_status()
         else:
             self._tell_of_fingerprint()
+
+    def _grange_nothing_stands(self) -> None:
+        """No key is confirmed for the grange now, so nothing can be taken back there."""
+        self.grange.stopped()
+        self._grange_signer = self._grange_sent_to = None
 
     def _tell_of_fingerprint(self) -> None:
         """Say that nothing is sent until a person has seen to the fingerprint a grange showed.

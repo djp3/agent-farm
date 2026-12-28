@@ -995,12 +995,19 @@ class Reporter:
         longer the one reported to."""
         self.out = False
 
-    def stopped(self) -> None:
-        """A push has come back unsent: the grange is not held to the TLS key it showed. Whether
-        and when it is tried again is the caller's to say; the list that goes then is the first
-        for it, which goes at once."""
-        self.out, self.sent = False, None
+    def unsent(self) -> None:
+        """A push has come back unsent: the grange showed another TLS key than the one it is held
+        to. When it is tried again is the caller's to say. What it took before may still stand
+        there, so what was sent is kept, for the empty list of next_push(None) to take back."""
+        self.dropped()
         self.moved()
+
+    def stopped(self) -> None:
+        """The same, where no key was confirmed for the grange, or the one that was has been
+        forgotten: nothing can be taken back there, and the list after this is the first for
+        it, which goes at once."""
+        self.unsent()
+        self.sent = None
 
     def done(self, reply: Reply, now: float, port: int, host: str = HOST) -> None:
         self.out = False
