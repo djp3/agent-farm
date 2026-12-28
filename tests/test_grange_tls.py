@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import socket
+import ssl
 import threading
 import time
 import types
@@ -17,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import Encoding
-from OpenSSL import SSL, crypto
+from OpenSSL import SSL
 from textual.widgets import Button
 
 import grange
@@ -297,7 +298,7 @@ def test_a_certificate_that_cannot_be_read_is_not_a_granges(answering, host):
     out of put_statement() by an address, and ended the thread that asks by a name."""
     odd = TlsKey()
     der = odd.certificate.public_bytes(Encoding.DER).replace(b"\xa0\x03\x02\x01\x02", b"\xa0\x03\x02\x01\x04", 1)
-    odd.certificate = crypto.load_certificate(crypto.FILETYPE_ASN1, der)
+    odd.certificate = types.SimpleNamespace(public_bytes=lambda _: ssl.DER_cert_to_PEM_cert(der).encode())
     port, got = answering(lambda sock, got: got.append(serve(sock, odd).makefile().read(1)))
     assert PUT(port, lead(), AGENTS, host=host, held=HELD) == grange.Reply(None, "an answer that is not a grange's")
     assert not any(got)
