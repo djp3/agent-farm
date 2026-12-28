@@ -45,6 +45,10 @@ HASH = re.compile(r"sha256:[0-9a-f]{64}")       # a TLS key's hash, as a grange 
 EXCHANGE = "X25519MLKEM768"                     # the one key exchange a grange takes, post-quantum (R5.50)
 SEND_MAX = 16 * 1024                            # bytes handed to OpenSSL at a time: one TLS record's
 CLOSED = "the connection was closed"
+# What went wrong with a server that answered, in the words of the OSError: none of it is a grange's.
+NOT_A_GRANGES = "an answer that is not a grange's"
+OTHER_EXCHANGE = "its key exchange is not the post-quantum one that a grange takes"
+FAILED = "the encrypted connection failed: "                # and OpenSSL's reason after it
 # OpenSSL's reason for giving up when the first bytes to come are not a TLS server's. A plain
 # HTTP server takes the start of a handshake for a bad request, and says so in plain text.
 NOT_TLS = "wrong version number"
@@ -130,7 +134,7 @@ class Encrypted:
                 why = e.args[0][-1][-1] if e.args and e.args[0] else "no reason given"
                 if why == NOT_TLS:
                     raise NotEncrypted("what answers there does not speak TLS") from None
-                raise _broken(errno.EPROTO, f"the encrypted connection failed: {why}") from None
+                raise _broken(errno.EPROTO, FAILED + why) from None
 
     def handshake(self) -> None:
         self._do(self._tls.do_handshake)
@@ -194,11 +198,11 @@ def connect(sock: socket.socket, held: str, until: float, shown_by: float | None
         certificate = None
     shown = key_hash(certificate) if certificate is not None else ""
     if not shown:
-        raise _broken(errno.EPROTO, "an answer that is not a grange's")
+        raise _broken(errno.EPROTO, NOT_A_GRANGES)
     # pyOpenSSL cannot offer this one alone, so a server may choose another, which no grange does.
     # Over that, what is recorded today could be read once there are the computers for it.
     if tls.get_group_name() != EXCHANGE:
-        raise _broken(errno.EPROTO, "its key exchange is not the post-quantum one that a grange takes")
+        raise _broken(errno.EPROTO, OTHER_EXCHANGE)
     if shown != held:
         raise NotHeld(shown, held)
     return over

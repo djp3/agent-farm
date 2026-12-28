@@ -561,7 +561,7 @@ def look(port: int, lead: Lead, limit: float | None = None, host: str = HOST, he
     said = _json(code, data, VIEW_MAX)
     if said is None:
         if code == 200:                 # whatever answers on that port, it is not saying what a grange says
-            return Reply(None, "an answer that is not a grange's")
+            return Reply(None, grange_tls.NOT_A_GRANGES)
         refusal = _said(data)
         if code == NOT_SIGNED:
             return _not_signed(lead, refusal, serial, _words(refusal) or problem, signed_at)
@@ -1088,7 +1088,9 @@ class Reporter:
             return f"On, but {grange} {r.problem}. {again}"
         if r.kind == "refused":
             return f"On, but the grange refused the statement ({r.code}: {r.problem}). {again}"
-        if here or r.problem == AHEAD:      # the grange answered: its port is open
+        answered = r.problem in (AHEAD, grange_tls.NOT_A_GRANGES, grange_tls.OTHER_EXCHANGE) \
+            or r.problem.startswith(grange_tls.FAILED)
+        if here or answered:                # and so its port is open
             return f"On, but the push to {to} failed ({r.problem}). {again}"
         return (f"On, but the push to {to} failed ({r.problem}). A grange on another computer has to "
                 f"have opened its port to this one. {again}")

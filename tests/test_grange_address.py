@@ -281,6 +281,14 @@ def test_a_grange_here_is_named_by_its_port_and_one_elsewhere_by_its_address():
     (grange.Reply(404, found="too old"),
      "On, but the grange at barn.local:7791 is older than agent-grange 1.5.0, the first whose port "
      "is encrypted (make update brings it up to date). Trying again every 20 s."),
+    (grange.Reply(None, "an answer that is not a grange's"),
+     "On, but the push to barn.local:7791 failed (an answer that is not a grange's). Trying again every 20 s."),
+    (grange.Reply(None, "the encrypted connection failed: bad signature"),
+     "On, but the push to barn.local:7791 failed (the encrypted connection failed: bad signature). Trying again "
+     "every 20 s."),
+    (grange.Reply(None, "its key exchange is not the post-quantum one that a grange takes"),
+     "On, but the push to barn.local:7791 failed (its key exchange is not the post-quantum one that a grange "
+     "takes). Trying again every 20 s."),
     (grange.Reply(None, grange.NO_TLS, found="too old"),
      "On, but what answers at barn.local:7791 does not speak TLS. Either it is a grange older than agent-grange "
      "1.5.0 (make update brings it up to date), or that is not the grange's port. Trying again every 20 s."),
