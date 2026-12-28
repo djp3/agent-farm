@@ -826,6 +826,8 @@ def not_ready(owner: str, lead_agent: str, path: Path | None = None,
         return f"the key file {where} needs its passphrase."
     if problem.kind == "wrong passphrase":
         return f"the passphrase given for the key file {where} does not open it."
+    if problem.kind == "unsupported":       # the file is a good key: it is this copy that cannot use one
+        return f"this copy of agent-farm cannot sign: {problem}."
     return f"the key file {where} cannot be used: {problem}."
 
 

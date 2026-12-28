@@ -17,6 +17,15 @@ it the seed is taken from whichever of the forms holds one. A file wrapped some 
 refused, never handed to the library to try: make new-key writes no other, and the library
 does whatever work such a file asks of it (_other_wrapper()).
 
+Not every key file says whether it is whole. The form openssl writes holds the seed and the
+key made from it, and a seed that does not make that key is refused as damage. A file that
+holds the seed alone has nothing to hold the seed to, and the passphrase's wrapper checks
+nothing either: with a byte of the seed changed it opens as another key, as good a key as
+any. Nothing in such a file can tell. What tells is the public half: nothing is signed with a
+Key until its `public` is the one a grange remembers for the lead agent
+(grange.put_statement()), which is also what says whose key it is. Nothing here can do
+that, for nothing here knows the lead agent.
+
 Every call to a grange is signed as well, the ones that only read included (call_text() and
 call_headers()): a grange of 1.4.0 answers nothing else, since its port may be opened to
 other computers. That is agent-grange's draft for 1.4.0, section 5.7, which waits for
@@ -37,6 +46,7 @@ import json
 import re
 from pathlib import Path
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import mldsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -61,7 +71,10 @@ CALL_SERIAL, CALL_AT, CALL_SIG = "Grange-Key-Serial", "Grange-Signed-At", "Grang
 KEY_FILE_MAX = 64 * 1024        # bytes of a key file read; one is under 4 KB
 ROUNDS_MAX = 10_000_000         # PBKDF2 rounds a file may ask for; openssl writes 2048
 
-PROBLEMS = ("missing", "unreadable", "locked", "wrong passphrase", "not a key")   # KeyProblem.kind
+PROBLEMS = ("missing", "unreadable", "locked", "wrong passphrase", "not a key", "unsupported")  # KeyProblem.kind
+# The library has ML-DSA-44 only where the OpenSSL it was built on does. The ones on PyPI all
+# do; one compiled on a machine against its system's own may not.
+NO_ML_DSA = "its cryptography library has no ML-DSA-44, which takes OpenSSL 3.5 or later"
 
 _PBES2 = bytes.fromhex("2a864886f70d01050d")
 _PBKDF2 = bytes.fromhex("2a864886f70d01050c")
@@ -119,6 +132,8 @@ def load(path: Path, passphrase: str = "") -> Key:
         raise KeyProblem("missing", "there is no such file") from None
     except OSError as e:
         raise KeyProblem("unreadable", e.strerror or type(e).__name__) from None
+    except ValueError:                                  # a NUL in it, or half of a two-part character:
+        raise KeyProblem("unreadable", "that is not a name a file can have") from None      # the system is not asked
     if len(pem) > KEY_FILE_MAX:
         raise KeyProblem("not a key", "it is too long to be a key file")
     return read(pem, passphrase)
@@ -126,8 +141,9 @@ def load(path: Path, passphrase: str = "") -> Key:
 
 def read(pem: bytes, passphrase: str = "") -> Key:
     """The key in a key file's bytes, or KeyProblem: "locked" when it needs a passphrase and
-    none was given, "wrong passphrase", or "not a key" for anything that isn't an ML-DSA-44
-    private key with its seed."""
+    none was given, "wrong passphrase", "not a key" for anything that isn't an ML-DSA-44
+    private key with its seed, or "unsupported" where the file is such a key and this copy of
+    agent-farm cannot use one (NO_ML_DSA)."""
     block = _PEM.search(pem)
     if block is None:
         raise KeyProblem("not a key", "it is not a private key in PEM")
@@ -195,16 +211,17 @@ def _unwrap(der: bytes, passphrase: bytes) -> bytes:
     wrapper openssl writes. KeyProblem for any other wrapper (_other_wrapper()), for one that
     asks for more rounds than ROUNDS_MAX, and when what comes out is not padded as an
     encrypted key is, which is what a wrong passphrase gives nearly every time. ValueError
-    when the file is not such a structure."""
+    when the file is not such a structure. Each way is known by its name, and what follows a
+    name is read only once the name is one opened here: another way lays out what follows
+    its own (AES-GCM has a nonce and a length where CBC has 16 bytes)."""
     how, data = _fields(_one(der, _SEQUENCE), _SEQUENCE, _OCTETS)
-    scheme, params = _fields(how, _OID, _SEQUENCE)
-    if scheme != _PBES2:
+    if _fields(how, _OID)[0] != _PBES2:
         raise _other_wrapper()
-    kdf, enc = _fields(params, _SEQUENCE, _SEQUENCE)
-    kdf_oid, kdf_params = _fields(kdf, _OID, _SEQUENCE)
-    enc_oid, iv = _fields(enc, _OID, _OCTETS)
+    kdf, enc = _fields(_fields(how, _OID, _SEQUENCE)[1], _SEQUENCE, _SEQUENCE)
+    kdf_oid, enc_oid = _fields(kdf, _OID)[0], _fields(enc, _OID)[0]
     if kdf_oid != _PBKDF2 or enc_oid not in _AES_CBC:
         raise _other_wrapper()
+    kdf_params, iv = _fields(kdf, _OID, _SEQUENCE)[1], _fields(enc, _OID, _OCTETS)[1]
     salt, rounds = _fields(kdf_params, _OCTETS, _INTEGER)
     digest = "sha1"                                     # PBKDF2's own default
     for tag, value in _items(kdf_params)[2:]:
@@ -228,26 +245,22 @@ def _unwrap(der: bytes, passphrase: bytes) -> bytes:
 
 def _key(der: bytes) -> Key:
     """The key in a PrivateKeyInfo. ValueError when it is not one; KeyProblem when it is one
-    that can't be used: another kind of key, or an ML-DSA-44 key written without its seed."""
+    that can't be used: another kind of key, or an ML-DSA-44 key in a form that is not read
+    here, the one written without its seed among them. What names itself an ML-DSA-44 key is
+    one, so nothing past that name is a ValueError: read() takes a ValueError from a file it
+    has unlocked for the leavings of a wrong passphrase, and no wrong passphrase leaves the
+    name."""
     _version, algorithm, private = _fields(_one(der, _SEQUENCE), _INTEGER, _SEQUENCE, _OCTETS)
     if _fields(algorithm, _OID)[0] != _ML_DSA_44:
         raise KeyProblem("not a key", "it is not an ML-DSA-44 key")
-    (tag, value), = _items(private)
-    expanded = None
-    if tag == _SEQUENCE:                                # the seed and the key made from it
-        seed, expanded = _fields(value, _OCTETS, _OCTETS)
-        if len(expanded) != EXPANDED_BYTES:
-            raise ValueError("der")
-    elif tag == _SEED_ALONE:
-        seed = value
-    elif tag == _OCTETS:
-        raise KeyProblem("not a key", "it holds the key without the seed it was made from, "
-                                      "which agent-farm needs")
-    else:
-        raise ValueError("der")
-    if len(seed) != SEED_BYTES:
-        raise ValueError("der")
-    private = mldsa.MLDSA44PrivateKey.from_seed_bytes(seed)
+    try:
+        seed, expanded = _seed(private)
+    except ValueError:
+        raise KeyProblem("not a key", "it holds an ML-DSA-44 key in a form agent-farm does not read") from None
+    try:
+        private = mldsa.MLDSA44PrivateKey.from_seed_bytes(seed)
+    except UnsupportedAlgorithm:                        # no ValueError: it would leave read() uncaught
+        raise KeyProblem("unsupported", NO_ML_DSA) from None
     if expanded is not None:
         # The wrapper has no check of its own, so a damaged byte in the seed would open as
         # some other key. The long key names its public key twice over (FIPS 204: it begins
@@ -257,6 +270,28 @@ def _key(der: bytes) -> Key:
         if expanded[:32] != public[:32] or expanded[64:128] != hashlib.shake_256(public).digest(64):
             raise KeyProblem("not a key", "it is damaged: its seed does not make the key beside it")
     return Key(private)
+
+
+def _seed(private: bytes) -> tuple[bytes, bytes | None]:
+    """The seed in what a PrivateKeyInfo holds for an ML-DSA-44 key, and the long key beside
+    it, or None where the seed is alone. ValueError when it is in neither form; KeyProblem
+    for the long key by itself."""
+    (tag, value), = _items(private)
+    expanded = None
+    if tag == _SEQUENCE:                                # the seed and the key made from it
+        seed, expanded = _fields(value, _OCTETS, _OCTETS)
+        if len(expanded) != EXPANDED_BYTES:
+            raise ValueError("der")
+    elif tag == _SEED_ALONE:                            # with nothing beside it to hold it to: what
+        seed = value                                    # signs with the key compares its public half
+    elif tag == _OCTETS:
+        raise KeyProblem("not a key", "it holds the key without the seed it was made from, "
+                                      "which agent-farm needs")
+    else:
+        raise ValueError("der")
+    if len(seed) != SEED_BYTES:
+        raise ValueError("der")
+    return seed, expanded
 
 
 def _other_wrapper() -> KeyProblem:

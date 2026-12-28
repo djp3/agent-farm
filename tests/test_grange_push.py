@@ -985,7 +985,10 @@ def test_what_is_still_missing_before_anything_can_be_signed(monkeypatch, tmp_pa
                               ("not a key", "it is not an ML-DSA-44 key",
                                f"the key file {where} cannot be used: it is not an ML-DSA-44 key."),
                               ("unreadable", "Permission denied",
-                               f"the key file {where} cannot be used: Permission denied.")]:
+                               f"the key file {where} cannot be used: Permission denied."),
+                              ("unsupported", grange_key.NO_ML_DSA,
+                               "this copy of agent-farm cannot sign: its cryptography library has no "
+                               "ML-DSA-44, which takes OpenSSL 3.5 or later.")]:
         assert said in grange.not_ready("octo-cat", "mira-barn", path, grange_key.KeyProblem(kind, words))
     elsewhere = grange.not_ready("octo-cat", "mira-barn", Path("/keys/barn.pem"), grange_key.KeyProblem("locked", "x"))
     assert elsewhere == "the key file /keys/barn.pem needs its passphrase."
@@ -1442,6 +1445,29 @@ def test_a_key_file_that_is_not_there_is_looked_for_again_and_found(tmp_path, mo
         await pilot.pause(2.5)
         assert grange_pushes[0] == (grange.DEFAULT_PORT, EXPECTED)
         assert set(opened) == {Path("/keys/barn-private.pem")} and len(opened) >= 2
+
+    _run(app, steps)
+
+
+def test_a_copy_that_cannot_sign_says_so_and_does_not_go_on_opening_the_key_file(tmp_path, monkeypatch, grange_pushes):
+    """No file put in place changes what the library can do, so the file, and the store that
+    keeps its passphrase, are asked once and not every RETRY_S, as they are for a file that
+    is not there. The words are about this copy, not about the file."""
+    monkeypatch.setattr(grange, "RETRY_S", 0.5)
+    opened = []
+
+    def open_key(path, typed="", kept=None):
+        opened.append(path)
+        return None, grange_key.KeyProblem("unsupported", grange_key.NO_ML_DSA)
+
+    monkeypatch.setattr(grange, "open_key", open_key)
+    app, _ = _app(tmp_path, monkeypatch, grange_report=True, grange_owner="octo-cat")
+
+    async def steps(app, pilot):
+        await pilot.pause(2.2)
+        assert grange_pushes == [] and len(opened) == 1
+        assert "this copy of agent-farm cannot sign" in _tooltip(app) and "key file" not in app.grange_words()
+        assert app._grange_now()[0] == "cannot sign"
 
     _run(app, steps)
 
