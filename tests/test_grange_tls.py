@@ -412,13 +412,67 @@ def test_a_grange_with_another_key_is_sent_nothing_until_the_old_one_is_forgotte
         await _press(app, pilot, "#grange-forget")
         await _until(pilot, lambda: _asked(app) is not None and _asked(app)[1] == ["grange-confirm"])
         assert new.hash in _asked(app)[0] and HELD not in _asked(app)[0]
-        app.screen.query_one("#grange-confirm", Button).press()          # a double click's second one
+        await _press(app, pilot, "#grange-confirm")      # a double click's second one, on what came up there
+        app.screen.query_one("#grange-confirm", Button).press()          # and Enter pressed twice
         await pilot.pause(0.1)
         assert json.loads(p.read_text())["grange_tls_keys"] == {} and len(g.calls) == before
         await pilot.pause(1)
         await _press(app, pilot, "#grange-confirm")
         await _until(pilot, lambda: len(g.statements) == 2)
         assert json.loads(p.read_text())["grange_tls_keys"] == {f"127.0.0.1:{g.port}": new.hash}
+
+    _run(app, steps)
+
+
+@pytest.mark.parametrize("second", ["a click", "Enter"])
+def test_the_second_click_of_a_double_click_on_confirm_turns_no_pattern_on(signed, farm, second):
+    """The fingerprint goes from the panel at once and the patterns below come up in its place. In
+    a window of this size one that was off comes up under the pointer."""
+    g = signed()
+    patterns = [{"pattern": f"^barn-{n}", "enabled": n == 0} for n in range(6)]
+    app, p = farm(g, grange_patterns=patterns)
+
+    async def steps(app, pilot):
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        confirm = app.screen.query_one("#grange-confirm", Button)
+        confirm.scroll_visible(animate=False)
+        await pilot.pause(0.1)
+        at = confirm.region.center
+        if second == "a click":
+            await pilot.click(offset=at)
+        else:
+            confirm.focus()
+            await pilot.press("enter")
+        await _until(pilot, lambda: _asked(app) is None)
+        await pilot.pause(0.1)
+        under, _ = app.screen.get_widget_at(*at)
+        assert (under.id or "").startswith("grange-on-"), "the click is on a pattern's button, so this tests it"
+        await (pilot.click(offset=at) if second == "a click" else pilot.press("enter"))
+        await pilot.pause(0.2)
+        saved = json.loads(p.read_text())
+        assert saved["grange_patterns"] == patterns and len(saved["grange_tls_keys"]) == 1
+        await pilot.pause(1)                             # and after a moment it is clicked as ever
+        await pilot.click(offset=at)
+        await pilot.pause(0.2)
+        assert json.loads(p.read_text())["grange_patterns"] != patterns
+
+    _run(app, steps, size=(90, 30))
+
+
+def test_settings_closed_just_after_a_confirm_leaves_the_mouse_to_the_monitor(signed, farm):
+    g = signed()
+    app, _ = farm(g)
+
+    async def steps(app, pilot):
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        await _press(app, pilot, "#grange-confirm")
+        await pilot.press("escape")
+        await pilot.pause(1.3)
+        assert app.mouse_captured is None
 
     _run(app, steps)
 

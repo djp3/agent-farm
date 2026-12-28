@@ -1916,6 +1916,7 @@ class SettingsScreen(Screen):
     """
 
     PREVIEW_HINT = Text("What a new pattern matches shows here as you type it.", style="dim")
+    SETTLE_S = 1.0          # how long nothing here is clicked after a fingerprint's button (_settle)
 
     def __init__(self, settings: Settings, on_change) -> None:
         super().__init__()
@@ -1929,7 +1930,7 @@ class SettingsScreen(Screen):
         self._pass_note: Text | None = None          # how the passphrase typed went
         self._pass_note_timer = None
         self._fingerprint: tuple | None = None       # (where, shown, held) as the panel shows them now
-        self._forgot_at = float("-inf")              # when "Forget the old one" was last pressed (monotonic)
+        self._settled_at = float("-inf")             # when a fingerprint's button was last pressed (monotonic)
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="settings-scroll"), Vertical(id="settings"):
@@ -2325,16 +2326,14 @@ class SettingsScreen(Screen):
             self._commit_passphrase()
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
+        if time.monotonic() - self._settled_at < self.SETTLE_S:
+            return
         bid = event.button.id or ""
         if bid == "grange-add":
             await self._add_pattern()
         elif bid in ("grange-confirm", "grange-forget"):
-            # The new fingerprint comes up where the old one was, at once: the second click of a
-            # double click on Forget is not a person's having compared it.
-            hasty = bid == "grange-confirm" and time.monotonic() - self._forgot_at < 1
-            if self._fingerprint is not None and not hasty:
-                if bid == "grange-forget":
-                    self._forgot_at = time.monotonic()
+            if self._fingerprint is not None:
+                self._settle()
                 self.app.grange_fingerprint_settled(*self._fingerprint)
                 self._changed()
                 self._show_grange_status()
@@ -2342,6 +2341,18 @@ class SettingsScreen(Screen):
             del self.settings.grange_patterns[int(bid.removeprefix("grange-rm-"))]
             self._changed()
             await self._show_patterns()
+
+    def _settle(self) -> None:
+        """One of a fingerprint's buttons was pressed, and what is under the pointer moves: after
+        Forget the new fingerprint comes up with a button of its own, and after either the
+        patterns below may slide up, each with one that sends more sessions. The second click
+        of a double click is meant for none of them. So for SETTLE_S the panel takes the mouse
+        for itself, and no button here does anything. The app gives the mouse back, since this
+        screen may be closed by then."""
+        self._settled_at = time.monotonic()
+        panel = self.query_one("#settings")
+        panel.capture_mouse()
+        self.app.set_timer(self.SETTLE_S, panel.release_mouse)
 
     def on_radio_button_changed(self, event: RadioButton.Changed) -> None:
         bid = event.radio_button.id or ""
