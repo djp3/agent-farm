@@ -1911,6 +1911,8 @@ class SettingsScreen(Screen):
     #settings #grange-host { width: 30; }
     #settings #grange-port { width: 11; }
     #settings #grange-status { margin-bottom: 1; }
+    #grange-fingerprint { height: auto; margin-bottom: 1; }
+    #grange-fingerprint Button { margin-top: 1; }
     """
 
     PREVIEW_HINT = Text("What a new pattern matches shows here as you type it.", style="dim")
@@ -1926,6 +1928,8 @@ class SettingsScreen(Screen):
         self._key_note: Text | None = None           # why the key file's place typed was not saved
         self._pass_note: Text | None = None          # how the passphrase typed went
         self._pass_note_timer = None
+        self._fingerprint: tuple | None = None       # (where, shown, held) as the panel shows them now
+        self._forgot_at = float("-inf")              # when "Forget the old one" was last pressed (monotonic)
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="settings-scroll"), Vertical(id="settings"):
@@ -1985,6 +1989,11 @@ class SettingsScreen(Screen):
                              "(Enter; held until agent-farm quits, as nothing here keeps it)"))
                 yield Input(password=True, max_length=1024, id="grange-passphrase")
             yield StillText("", id="grange-status")
+            with Vertical(id="grange-fingerprint") as fingerprint:
+                fingerprint.display = False                  # until a grange shows one it is not held to
+                yield StillText("", id="grange-fingerprint-words")
+                yield Button("They are the same: confirm it", id="grange-confirm")
+                yield Button("Forget the old one", id="grange-forget")
             yield Static(f"Only each session's name and state leave {desktop.current().this_machine}, "
                          "with your login as their owner. "
                          "A session is sent when its name matches a pattern that is on; a pattern matches "
@@ -2016,6 +2025,43 @@ class SettingsScreen(Screen):
                 or Text(words() if words else "", style="dim"))
         more = [*self._entry_words(), *self._place_words()]
         line.update(Text("\n").join([said, *(Text(words, style="dim") for words in more)]))
+        self._show_fingerprint()
+
+    def _show_fingerprint(self) -> None:
+        """The fingerprint of a grange that is not held to it, under the status line, for the
+        person here to compare and confirm; or both, when it shows another than the one
+        confirmed. What the buttons act on is what is drawn: nothing is asked of the grange
+        while one is here (_grange_tick), so it does not change under the eyes comparing it."""
+        asked = getattr(self.app, "grange_fingerprint", None)
+        self._fingerprint = found = asked() if asked is not None else None
+        self.query_one("#grange-fingerprint").display = found is not None
+        if found is None:
+            return
+        (host, port), shown, held = found
+        here = address.is_here(host)
+        t = Text()
+        if held:
+            t.append(f"{grange.the_grange(port, host).capitalize()} shows another fingerprint than the one you "
+                     "confirmed.\n\n", style=RED)
+            t.append(f"confirmed  {held}\nshows now  {shown}\n\n")
+            t.append("Either it has a new key or something else answers there, and agent-farm cannot tell which. "
+                     "Nothing is sent. If " + ("you know that the key is new (after make new-tls-key, or when "
+                                               "the grange's volume was lost)" if here else
+                                               "the grange's user says that the key is new") +
+                     ", forget the old one, and the new one is shown here for you to confirm.")
+        else:
+            t.append(f"{grange.the_grange(port, host).capitalize()} shows this fingerprint, and nobody has confirmed "
+                     "it yet:\n\n", style=YELLOW)
+            t.append(f"{shown}\n\n")
+            t.append("Compare it with the TLS key " +
+                     ("that make up prints in agent-grange (make info prints it again)." if here else
+                      "the grange's user sent you, by a way nobody on the network can change: in person, by voice, "
+                      "or in a message you both trust.") +
+                     " Once you confirm it, agent-farm sends to that grange, refuses any other at its address, "
+                     "and does not ask again.")
+        self.query_one("#grange-fingerprint-words", StillText).update(t)
+        self.query_one("#grange-confirm").display = not held
+        self.query_one("#grange-forget").display = bool(held)
 
     def _entry_words(self) -> list[str]:
         """What the status line says, under how reporting goes, of the key's entry file: that
@@ -2034,17 +2080,12 @@ class SettingsScreen(Screen):
     def _place_words(self) -> list[str]:
         """What the status line says under how reporting goes, about where the grange is: that
         the environment named one as agent-farm started, since the fields then hold another
-        than the one it started with; and, of a grange on another computer, what the way
-        there does to what is sent."""
+        than the one it started with."""
         out = []
         host, port = getattr(self.app, "grange_env", (None, None))
         if host or port:
             named = address.written(host, port) if host and port else host or f":{port}"
             out.append(f"{GRANGE_ENV} names {named}: agent-farm starts with that, over what is saved here.")
-        at = getattr(self.app, "grange_at", None)
-        if at is not None and not address.is_here(at[0]):
-            out.append("What is sent to a grange on another computer crosses the network as it is, "
-                       "not encrypted. Use a network you trust.")
         return out
 
     def _commit_place(self, box: Input) -> None:
@@ -2287,6 +2328,16 @@ class SettingsScreen(Screen):
         bid = event.button.id or ""
         if bid == "grange-add":
             await self._add_pattern()
+        elif bid in ("grange-confirm", "grange-forget"):
+            # The new fingerprint comes up where the old one was, at once: the second click of a
+            # double click on Forget is not a person's having compared it.
+            hasty = bid == "grange-confirm" and time.monotonic() - self._forgot_at < 1
+            if self._fingerprint is not None and not hasty:
+                if bid == "grange-forget":
+                    self._forgot_at = time.monotonic()
+                self.app.grange_fingerprint_settled(*self._fingerprint)
+                self._changed()
+                self._show_grange_status()
         elif bid.startswith("grange-rm-"):
             del self.settings.grange_patterns[int(bid.removeprefix("grange-rm-"))]
             self._changed()
@@ -2481,6 +2532,9 @@ class AgentFarm(App):
         self._grange_sent_to: tuple[str, int] | None = None
         self._grange_gone = False                 # the statement on the way out has been sent
         self._grange_on = False                   # reporting was on, with an owner and a lead agent id
+        # The hash of the TLS key that the grange at grange_at showed and is not held to, "" when
+        # it is held to its own or has not been asked. While there is one nothing is sent.
+        self._grange_shown = ""
         # When reporting was on and how the grange answered, for the band under agents at work.
         self.grange_history = grange.History(Settings.path().with_name("grange-history.json"))
         self._farm_bins: list[tuple[float, float]] | None = None    # the hours agents at work last drew
@@ -2600,8 +2654,9 @@ class AgentFarm(App):
         self._grange_gone = True
         host, port = self._grange_sent_to or self.grange_at     # where the statement stands
         try:
-            grange.put_statement(port, lead, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S,
-                                 last=True, host=host)      # a push that is out just now is not signed again past it
+            grange.put_statement(port, lead, [], grange.FAREWELL_S, grange.QUIT_LIMIT_S, last=True,
+                                 host=host, held=self._grange_held((host, port)))
+            # `last`: a push that is out just now is not signed again past it
         except Exception:
             log.exception("the last statement to agent-grange failed")
 
@@ -2901,6 +2956,9 @@ class AgentFarm(App):
             return ("no key file" if kind == "missing" else
                     "passphrase needed" if kind in ("locked", "wrong passphrase") else
                     "cannot sign" if kind == "unsupported" else "key file unusable"), YELLOW
+        if self._grange_shown:
+            return ("another fingerprint", RED) if self._grange_held(self.grange_at) else \
+                   ("fingerprint to confirm", YELLOW)
         if r is None:
             return "sending…", "dim"
         if r.kind == "accepted":
@@ -3255,9 +3313,40 @@ class AgentFarm(App):
         return s.grange_group, s.grange_lead_agent, s.grange_key_file
 
     def grange_waiting_for(self) -> str:
-        """Why nothing can be signed, in words, or "" (grange.not_ready)."""
-        return grange.not_ready(self.grange_owner(), self.settings.grange_lead_agent,
-                                grange_key.key_file(*self._grange_wanted()), self.grange_key_problem)
+        """Why nothing can be signed, or nothing sent, in words, or "" (grange.not_ready, not_held)."""
+        why = grange.not_ready(self.grange_owner(), self.settings.grange_lead_agent,
+                               grange_key.key_file(*self._grange_wanted()), self.grange_key_problem)
+        if not why and self._grange_shown:
+            host, port = self.grange_at
+            why = grange.not_held(self._grange_held(self.grange_at), port, host)
+        return why
+
+    def _grange_held(self, at: tuple[str, int]) -> str:
+        """The hash of the TLS key that the grange at (address, port) is held to, "" for none."""
+        return self.settings.grange_tls_keys.get(address.written(*at), "")
+
+    def grange_fingerprint(self) -> tuple[tuple[str, int], str, str] | None:
+        """What a person has to see to before anything is sent: where the grange is, the hash of
+        the TLS key it showed, and the one confirmed for it, "" when none has been. None when
+        there is nothing to see to, and while reporting is off."""
+        if not self._grange_shown or not self.settings.grange_report:
+            return None
+        return self.grange_at, self._grange_shown, self._grange_held(self.grange_at)
+
+    def grange_fingerprint_settled(self, at: tuple[str, int], shown: str, held: str) -> None:
+        """A person has compared grange_fingerprint()'s: the one shown is confirmed when none was,
+        and the one confirmed is forgotten when it was another, so that the next connection
+        shows the new one as the first did. For the settings panel, which saves it and has the
+        next push made. Nothing else confirms one or forgets one."""
+        if (at, shown, held) != self.grange_fingerprint():         # of a grange no longer the one named
+            return
+        if held:
+            del self.settings.grange_tls_keys[address.written(*at)]
+        else:
+            self.settings.grange_tls_keys[address.written(*at)] = shown
+        self._grange_shown = ""
+        log.info("the fingerprint of the grange %s was %s", grange.logged(at[1], at[0]),
+                 "forgotten" if held else "confirmed")
 
     def grange_words(self) -> str:
         host, port = self.grange_at
@@ -3271,6 +3360,7 @@ class AgentFarm(App):
         if (host, port) == self.grange_at:
             return
         self.grange_at = (host, port)
+        self._grange_shown = ""
         self.grange.moved()
         log.info("the grange reported to is now the one %s", grange.logged(port, host))
 
@@ -3409,10 +3499,14 @@ class AgentFarm(App):
             # Just turned on: a key file that wanted a passphrase is tried again, in case the
             # system's store has been given one since.
             self.grange_key_problem, self._grange_key_again = None, 0.0
+        if on and not self._grange_on:      # and a grange that showed a fingerprint shows it again
+            self._grange_shown = ""
         self._grange_on = on
         if on:
             self._grange_key_tick(now)
-        lead = self.grange_lead if on else None
+        # A grange that is not held to the key it showed is asked nothing more until a person has
+        # seen to it in Settings: it would come to the same.
+        lead = self.grange_lead if on and not self._grange_shown else None
         # A statement of another lead agent, or of another key, stands, or one that went to
         # another grange than the one now named: that one is taken back first, by the key that
         # signed it and where it went, and the tick after begins with this one.
@@ -3435,16 +3529,17 @@ class AgentFarm(App):
             if signer is None:              # nothing ever signed, so nothing stands
                 self.grange.done(grange.Reply(None, "no key"), now, at[1], at[0])
             else:
-                self.push_grange(at, signer, push, agents is not None)
+                self.push_grange(at, signer, push, agents is not None, self._grange_held(at))
         elif other and not self.grange.out:
             self._grange_signer = self._grange_sent_to = None      # nothing of the other's stands
 
     @work(thread=True, group="grange")
-    def push_grange(self, at: tuple[str, int], lead: grange.Lead, agents: list[dict], on: bool) -> None:
+    def push_grange(self, at: tuple[str, int], lead: grange.Lead, agents: list[dict], on: bool,
+                    held: str) -> None:
         host, port = at
         try:
             reply = grange.put_statement(port, lead, agents, grange.LIFETIME_S if on else grange.FAREWELL_S,
-                                         host=host)
+                                         host=host, held=held)
         except Exception as e:             # put_statement answers rather than raises; this is a bug
             log.exception("push to agent-grange failed")
             reply = grange.Reply(None, type(e).__name__)
@@ -3457,6 +3552,9 @@ class AgentFarm(App):
             self.grange.dropped()           # answered is no word on this one, and no mark in the band
             self._grange_tick()             # the list waits for nothing else to go to the one now named
             return
+        if reply.shown:
+            self._grange_not_held(reply.shown)
+            return
         now = time.time()
         self.grange.done(reply, now, at[1], at[0])
         # The empty list that turning off sends is not reporting, nor is an answer that comes
@@ -3466,6 +3564,28 @@ class AgentFarm(App):
         self.render_grange()                       # a new mark, or the `now` beside them
         if isinstance(self.screen, SettingsScreen):           # its status line says so at once
             self.screen._show_grange_status()
+
+    def _grange_not_held(self, shown: str) -> None:
+        """The grange showed a TLS key it is not held to, so nothing was sent. Nothing is, until
+        a person has compared it in Settings, and nothing of ours is taken back there: whatever
+        answers now is not known to be the grange that took it, and what that one took expires."""
+        self._grange_shown = shown
+        self.grange.stopped()
+        self._grange_signer = self._grange_sent_to = None
+        host, port = self.grange_at
+        if self._grange_held(self.grange_at):
+            log.warning("the grange %s shows a fingerprint that is not the one confirmed for it; "
+                        "nothing is sent to it", grange.logged(port, host))
+        else:                                      # as any grange does the first time: no trouble
+            log.info("the grange %s shows a fingerprint that nobody has confirmed; nothing is sent to it",
+                     grange.logged(port, host))
+        self._grange_tick()                        # the band's last mark ends now
+        self.render_grange()
+        if isinstance(self.screen, SettingsScreen):
+            self.screen._show_grange_status()
+        elif (why := self.grange_waiting_for()) and self.settings.grange_report:
+            self.notify(f"Reporting to agent-grange is on, but {why.removesuffix('.')} (s for Settings).",
+                        markup=False, timeout=12)
 
     def action_toggle_detail(self) -> None:
         detail = self.query_one("#detail")

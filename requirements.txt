@@ -7,3 +7,4 @@ watchdog==7.1.0
 iterm2==2.30            # iTerm2's Python API: the tab map over one connection (collector.ITerm2Map)
 websockets==17.4        # iterm2's
 cryptography==51.0.1    # signs what goes to agent-grange (ML-DSA-44) and opens the key file (grange_key.py)
+pyOpenSSL==26.5.1       # the encrypted connection to a grange, over cryptography's own OpenSSL (grange_tls.py)

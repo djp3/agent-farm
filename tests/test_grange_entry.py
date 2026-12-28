@@ -18,6 +18,7 @@ import grange_key
 import main
 from grange_standins import DATA, KEY, OTHER_KEY, Signed
 from collector import Instance
+from tls_standins import HELD
 
 REAL_OPEN = grange.open_key         # conftest replaces the module's copy for every test
 PASSPHRASE = "a made-up passphrase for the tests"
@@ -269,19 +270,19 @@ def test_the_lead_agent_speaks_for_the_group_and_under_the_serial_its_entry_give
 
 def test_with_an_entry_file_the_first_call_is_signed_with_the_right_serial(signed):
     g = signed(key_serial=3)
-    held = grange.look(g.port, grange.Lead("default", "mira-barn", _key(entry_json(serial=3))))
+    held = grange.look(g.port, grange.Lead("default", "mira-barn", _key(entry_json(serial=3))), held=HELD)
     assert isinstance(held, grange.Held) and held.key_serial == 3
     assert g.serials() == [3] and g.refused == []
 
     g = signed(key_serial=3)                             # and without one, the grange has to name it first
-    held = grange.look(g.port, grange.Lead("default", "mira-barn", _key()))
+    held = grange.look(g.port, grange.Lead("default", "mira-barn", _key()), held=HELD)
     assert isinstance(held, grange.Held) and held.key_serial == 3
     assert g.serials() == [1, 3] and g.refused == ["key_serial_mismatch"]
 
 
 def test_a_grange_that_remembers_another_serial_than_the_entry_file_still_says_which(signed):
     g = signed(key_serial=5)                             # the entry was made again with a higher serial
-    held = grange.look(g.port, grange.Lead("default", "mira-barn", _key(entry_json(serial=3))))
+    held = grange.look(g.port, grange.Lead("default", "mira-barn", _key(entry_json(serial=3))), held=HELD)
     assert isinstance(held, grange.Held) and held.key_serial == 5
     assert g.serials() == [3, 5]
 

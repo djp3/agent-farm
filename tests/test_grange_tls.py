@@ -1,0 +1,510 @@
+"""The encrypted port of a grange and the fingerprint a person confirms for it (agent-grange's
+requirements for 1.5.0, 5.8): that nothing is sent to a grange that does not show the key it is
+held to, what the settings panel asks and what its buttons do, and what is kept. The granges
+are our own on free ports of this computer; made-up names only, and keys made for the run."""
+import asyncio
+import errno
+import hashlib
+import json
+import logging
+import os
+import socket
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import Encoding
+from OpenSSL import SSL
+from textual.widgets import Button
+
+import grange
+import grange_tls
+import main
+from collector import Instance
+from grange_standins import AGENTS, Signed, lead
+from settings import Settings
+from tls_impostor import Impostor
+from tls_standins import HELD, TLS, TlsKey, serve
+
+PUT = grange.put_statement          # the real one, told of no key: conftest replaces the module's copy
+OTHER = "sha256:" + "0" * 64
+ON = [{"pattern": r"^proj-\d+", "enabled": True}]
+
+
+@pytest.fixture
+def signed():
+    made = []
+
+    def make(**kwargs):
+        made.append(Signed(**kwargs))
+        return made[-1]
+
+    yield make
+    for g in made:
+        g.close()
+
+
+@pytest.fixture
+def answering():
+    """A server that does one thing with the connections it is given, and what it was sent."""
+    made = []
+
+    def make(serving):
+        server, got = socket.create_server(("127.0.0.1", 0)), []
+
+        def run():
+            while True:
+                try:
+                    sock, _ = server.accept()
+                except OSError:
+                    return
+                with sock:
+                    try:
+                        serving(sock, got)
+                    except (OSError, SSL.Error):
+                        pass
+
+        threading.Thread(target=run, daemon=True).start()
+        made.append(server)
+        return server.getsockname()[1], got
+
+    yield make
+    for server in made:
+        server.close()
+
+
+def _over(g) -> int:
+    """How many connections the grange was made, once the first of them has ended there too."""
+    end = time.monotonic() + 5
+    while not g.server.over and time.monotonic() < end:
+        time.sleep(0.01)
+    return g.server.over
+
+
+# ---- the key a grange is held to -----------------------------------------------------------
+
+def test_the_hash_is_of_the_keys_1312_bytes_and_not_of_the_certificate():
+    """As agent-grange's R5.51 has it: the bytes that follow this head in the certificate."""
+    der = TLS.certificate.public_bytes(Encoding.DER)
+    at = der.index(bytes.fromhex("30820532300b06096086480165030403110382052100")) + 22
+    assert TLS.hash == "sha256:" + hashlib.sha256(der[at:at + 1312]).hexdigest()
+    assert len(TLS.hash) == 71 and grange_tls.is_hash(TLS.hash)
+    assert not any(map(grange_tls.is_hash, ("", TLS.hash[7:], TLS.hash.upper(), TLS.hash + "0", None, 7)))
+
+
+def test_a_grange_that_shows_the_key_confirmed_for_it_is_sent_the_statement(signed):
+    g = signed()
+    assert PUT(g.port, lead(), AGENTS, held=HELD) == grange.Reply(204)
+    assert g.routes() == ["GET /v1/mesh/gossip", "PUT /v1/statement"] and g.refused == []
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])        # a name's call is on a thread of its own
+def test_a_grange_whose_key_nobody_has_confirmed_is_sent_nothing_and_its_key_is_said(signed, host):
+    g = signed()
+    reply = PUT(g.port, lead(), AGENTS, host=host)
+    assert (reply.kind, reply.code, reply.shown) == (grange.NOT_CONFIRMED, None, HELD)
+    assert _over(g) == 1 and g.calls == [], "it proved its key, and was sent nothing"
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_a_grange_that_shows_another_key_than_the_one_confirmed_is_sent_nothing(signed, host):
+    g = signed()
+    reply = PUT(g.port, lead(), AGENTS, host=host, held=OTHER)
+    assert (reply.kind, reply.code, reply.shown) == (grange.KEY_CHANGED, None, HELD)
+    assert HELD in reply.problem and OTHER in reply.problem
+    assert _over(g) == 1 and g.calls == []
+
+
+def test_every_connection_is_held_to_the_key_and_not_the_first_alone(signed):
+    """Something else answers at the address between asking what the grange holds and the put."""
+    new = TlsKey()
+
+    def replaced(_n):
+        g.server.key = new
+
+    g, who = signed(before=replaced), lead()
+    reply = PUT(g.port, who, AGENTS, held=HELD)
+    assert (reply.kind, reply.shown) == (grange.KEY_CHANGED, new.hash)
+    assert g.routes() == ["GET /v1/mesh/gossip"] and g.statements == []
+    assert who.key_serial is None, "what the grange before said is not taken for this one's"
+
+
+def test_a_copy_of_a_granges_certificate_is_no_use_without_its_key():
+    """The certificate is no secret: any caller is shown it. Whoever shows it has to sign the
+    handshake with the key it carries, which is checked though the certificate is not."""
+    for key, kind in ((TLS.key, 20), (TlsKey().key, 21)):           # 20: it went on; 21: it said no
+        impostor = Impostor(TLS.certificate, key)
+        reply = PUT(impostor.port, lead(), AGENTS, held=HELD)
+        impostor.close()
+        assert impostor.answer == kind
+        assert reply.kind == "no answer"
+    assert reply.problem == "the encrypted connection failed: bad signature"
+
+
+def test_the_connection_is_tls_1_3_with_the_exchange_a_grange_takes(answering):
+    def serving(sock, got):
+        over = serve(sock)
+        got.append((over._tls.get_protocol_version_name(), over._tls.get_group_name(), over._tls.get_servername()))
+
+    port, got = answering(serving)
+    PUT(port, lead(), AGENTS, held=HELD)
+    assert got == [("TLSv1.3", "X25519MLKEM768", None)], "and the name asked for is not sent in the clear"
+
+
+# ---- what is no grange, or an older one ----------------------------------------------------
+
+def test_a_grange_that_speaks_plain_http_is_too_old_and_is_sent_nothing():
+    """One from before 1.5.0: it takes the start of a handshake for a bad request. There is no
+    going back to plain HTTP for it."""
+    asked = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def handle_one_request(self):
+            asked.append(self.connection.recv(65536))
+            self.connection.sendall(b"HTTP/1.0 400 Bad Request\r\n\r\n")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    who = lead()
+    who.key_serial = 1
+    reply = PUT(server.server_address[1], who, AGENTS, held=HELD)
+    server.shutdown()
+    server.server_close()
+    assert reply == grange.Reply(None, found="too old") and reply.kind == "too old"
+    assert who.key_serial is None
+    [hello] = asked
+    assert hello[0] == 0x16 and b"HTTP" not in hello and b"mira-barn" not in hello
+
+
+@pytest.mark.parametrize("says", [b"HTTP/1.0 400 Bad Request\r\n\r\n", b"<!DOCTYPE HTML>\n<html>", b"SSH-2.0-barn\r\n"])
+@pytest.mark.parametrize("first", [True, False])
+def test_what_does_not_speak_tls_is_told_apart_however_soon_it_answers(answering, says, first):
+    """Its answer can be there before the handshake first looks for one, or only after a wait."""
+    def serving(sock, got):
+        if not first:
+            sock.recv(65536)
+            time.sleep(0.1)
+        sock.sendall(says)
+        sock.recv(65536)
+
+    port, _ = answering(serving)
+    sock = socket.create_connection(("127.0.0.1", port))
+    if first:
+        sock.recv(1, socket.MSG_PEEK)                    # it has come
+    with sock, pytest.raises(grange_tls.NotEncrypted):
+        grange_tls.connect(sock, HELD, time.monotonic() + 5)
+
+
+def test_a_server_with_another_kind_of_key_is_not_a_grange(answering):
+    web = TlsKey(rsa.generate_private_key(public_exponent=65537, key_size=2048))
+    assert web.hash == ""
+
+    def serving(sock, got):
+        got.append(serve(sock, web).makefile().read(1))
+
+    port, got = answering(serving)
+    for held in ("", HELD):
+        assert PUT(port, lead(), AGENTS, held=held) == grange.Reply(None, "an answer that is not a grange's")
+    assert not any(got)
+
+
+def test_a_server_of_an_older_tls_is_refused(answering):
+    def serving(sock, got):
+        context = TlsKey(rsa.generate_private_key(public_exponent=65537, key_size=2048)).context()
+        context.set_min_proto_version(SSL.TLS1_2_VERSION)
+        context.set_max_proto_version(SSL.TLS1_2_VERSION)
+        tls = SSL.Connection(context, sock)
+        tls.set_accept_state()
+        tls.do_handshake()
+        got.append("connected")
+
+    port, got = answering(serving)
+    reply = PUT(port, lead(), AGENTS, held=HELD)
+    assert reply.kind == "no answer" and reply.problem.startswith("the encrypted connection failed: ")
+    assert got == []
+
+
+def test_a_port_that_takes_the_connection_and_closes_it_gave_no_answer(answering):
+    """As Docker's does while the grange behind it is starting."""
+    port, _ = answering(lambda sock, got: sock.recv(65536))
+    reply = PUT(port, lead(), AGENTS, held=HELD)
+    assert reply.kind == "no answer"
+    assert reply.problem in ("the connection was closed", os.strerror(errno.ECONNRESET))
+
+
+def test_an_answer_cut_short_is_no_answer(answering):
+    """Whoever is on the way can end a connection, and must not pass off half of an answer as
+    the whole of it: with no length given, the end has to be said on the encrypted side."""
+    def serving(whole):
+        def go(sock, got):
+            over = serve(sock)
+            over.makefile().readline()
+            over.sendall(b"HTTP/1.0 503 Service Unavailable\r\n\r\n{\"error\": \"out of date\"}")
+            if whole:
+                over._tls.shutdown()
+        return go
+
+    assert PUT(answering(serving(True))[0], lead(), AGENTS, held=HELD).kind == "out of date"
+    assert PUT(answering(serving(False))[0], lead(), AGENTS, held=HELD).kind == "no answer"
+
+
+@pytest.mark.parametrize("stage", ["handshake", "answer"])
+def test_the_limit_covers_the_handshake_and_the_wait_for_the_answer(answering, stage):
+    def serving(sock, got):
+        if stage == "answer":
+            serve(sock).makefile().readline()
+        time.sleep(1.5)
+
+    port, _ = answering(serving)
+    began = time.monotonic()
+    reply = PUT(port, lead(), AGENTS, limit=0.3, held=HELD)
+    assert reply == grange.Reply(None, "no answer in 0.3 s") and time.monotonic() - began < 1.0
+
+
+# ---- what is kept ----------------------------------------------------------------------
+
+def test_the_fingerprints_confirmed_are_kept_by_address_and_port(tmp_path, monkeypatch, caplog):
+    p = tmp_path / "settings.json"
+    monkeypatch.setenv("AGENT_FARM_SETTINGS", str(p))
+    assert Settings.load().grange_tls_keys == {}
+    good = {"127.0.0.1:7788": HELD, "Barn.local:7791": OTHER, "[FD7A::5]:7788": HELD}
+    bad = {"192.168.1.20": HELD, ":7788": HELD, "a b:7788": HELD, "x:0": HELD, "y:1": "sha256:12", "z:1": None}
+    p.write_text(json.dumps({"grange_tls_keys": {**good, **bad}}))
+    with caplog.at_level(logging.WARNING, logger="agent_farm.settings"):
+        s = Settings.load()
+    assert s.grange_tls_keys == {"127.0.0.1:7788": HELD, "barn.local:7791": OTHER, "[fd7a::5]:7788": HELD}
+    said = [r.getMessage() for r in caplog.records]
+    assert len(said) == len(bad) and not any("192.168" in m for m in said)
+    assert "barn" not in repr(s), "the settings are logged, and an address can hold a person's name"
+    s.save()
+    assert Settings.load().grange_tls_keys == s.grange_tls_keys
+    p.write_text(json.dumps({"grange_tls_keys": ["127.0.0.1:7788"]}))
+    assert Settings.load().grange_tls_keys == {}
+
+
+def test_why_nothing_is_sent_names_the_grange_and_what_to_do():
+    assert grange.not_held("", 7788) == \
+        "nothing is sent until you confirm the fingerprint that the grange on port 7788 shows."
+    assert grange.not_held(OTHER, 7788, "barn.local") == \
+        "nothing is sent: the grange at barn.local:7788 shows another fingerprint than the one confirmed for it."
+
+
+# ---- the app ---------------------------------------------------------------------------
+
+def _instances():
+    return [Instance(pid=101, session_id="s1", name="proj-12 fix tests", status="waiting"),
+            Instance(pid=102, session_id="s2", name="scratch", status="busy")]
+
+
+@pytest.fixture
+def farm(tmp_path, monkeypatch):
+    """An app that reports to a grange of ours for real."""
+    def make(g, **saved):
+        monkeypatch.setattr(grange, "put_statement", PUT)
+        p = tmp_path / "settings.json"
+        monkeypatch.setenv("AGENT_FARM_SETTINGS", str(p))
+        if saved or not p.exists():
+            p.write_text(json.dumps({"grange_patterns": ON, "grange_lead_agent": "mira-barn", "grange_report": True,
+                                     "grange_owner": "octo-cat", "grange_port": g.port, **saved}))
+        app = main.AgentFarm()
+        app.collector.snapshot = _instances
+        return app, p
+    return make
+
+
+def _run(app, steps, size=(110, 60)):
+    async def go():
+        async with app.run_test(size=size) as pilot:
+            await steps(app, pilot)
+            await pilot.press("escape", "q")
+    asyncio.run(go())
+
+
+async def _until(pilot, done, most=6.0):
+    end = time.monotonic() + most
+    while not done():
+        assert time.monotonic() < end, "it never came to that"
+        await pilot.pause(0.05)
+
+
+def _status(app):
+    return str(app.screen.query_one("#grange-status").render())
+
+
+def _asked(app):
+    """The words about a fingerprint and the button under them, or None when nothing is asked."""
+    box = app.screen.query_one("#grange-fingerprint")
+    if not box.display:
+        return None
+    return (str(app.screen.query_one("#grange-fingerprint-words").render()),
+            [b.id for b in box.query(Button) if b.display])
+
+
+async def _press(app, pilot, button):
+    app.screen.query_one(button).scroll_visible(animate=False)
+    await pilot.pause(0.1)
+    await pilot.click(button)
+
+
+def test_the_first_time_nothing_is_sent_until_the_fingerprint_is_confirmed_and_then_at_once(signed, farm):
+    g = signed()
+    app, p = farm(g)
+
+    async def steps(app, pilot):
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        [toast] = [n.message for n in app._notifications]
+        assert toast == ("Reporting to agent-grange is on, but nothing is sent until you confirm the fingerprint "
+                         f"that the grange on port {g.port} shows (s for Settings).")
+        assert app._grange_now() == ("fingerprint to confirm", main.YELLOW)
+        app.collector.snapshot = lambda: [Instance(pid=101, session_id="s1", name="proj-12 fix tests", status="busy")]
+        await pilot.pause(2.5)
+        assert g.server.over == 1 and g.calls == [], "it is asked once, not at every change or every 20 s"
+        assert app.grange_history.spans == [], "nothing was reported"
+
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        assert _status(app).startswith("On, but nothing is sent until you confirm the fingerprint")
+        words, buttons = _asked(app)
+        assert HELD in words.split("\n"), "whole, and on a line of its own, to be compared"
+        assert "the TLS key that make up prints" in words and buttons == ["grange-confirm"]
+        assert not p.read_text().count("sha256"), "nothing is kept that nobody confirmed"
+        await _press(app, pilot, "#grange-confirm")
+        await _until(pilot, lambda: g.statements)
+        await pilot.pause(0.3)
+        assert _asked(app) is None and _status(app).startswith("On: 1 session signed and sent")
+        assert json.loads(p.read_text())["grange_tls_keys"] == {f"127.0.0.1:{g.port}": HELD}
+
+    _run(app, steps)
+    assert [s["agents"] for s in g.statements] == [
+        [{"github_account": "octo-cat", "agent_name": "proj-12 fix tests", "state": "busy"}], []], \
+        "and the statement on the way out is sent to the same key"
+
+    g.statements.clear()                                 # started again, it asks nobody
+    app, _ = farm(g)
+
+    async def again(app, pilot):
+        await _until(pilot, lambda: g.statements)
+        assert app.grange_fingerprint() is None and not list(app._notifications)
+
+    _run(app, again)
+
+
+def test_a_grange_with_another_key_is_sent_nothing_until_the_old_one_is_forgotten_and_the_new_confirmed(signed, farm):
+    g, new = signed(), TlsKey()
+    app, p = farm(g, grange_tls_keys={f"127.0.0.1:{g.port}": HELD})
+
+    async def steps(app, pilot):
+        await _until(pilot, lambda: g.statements)
+        before = len(g.calls)
+        g.server.key = new                               # make new-tls-key, or something else at that port
+        app.collector.snapshot = lambda: [Instance(pid=101, session_id="s1", name="proj-12 fix tests", status="busy")]
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        assert app._grange_now() == ("another fingerprint", main.RED)
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        words, buttons = _asked(app)
+        assert f"confirmed  {HELD}" in words.split("\n") and f"shows now  {new.hash}" in words.split("\n")
+        assert buttons == ["grange-forget"], "a changed key is never confirmed in one step"
+        assert "shows another fingerprint than the one confirmed for it" in _status(app)
+        assert len(g.calls) == before
+        await _press(app, pilot, "#grange-forget")
+        await _until(pilot, lambda: _asked(app) is not None and _asked(app)[1] == ["grange-confirm"])
+        assert new.hash in _asked(app)[0] and HELD not in _asked(app)[0]
+        app.screen.query_one("#grange-confirm", Button).press()          # a double click's second one
+        await pilot.pause(0.1)
+        assert json.loads(p.read_text())["grange_tls_keys"] == {} and len(g.calls) == before
+        await pilot.pause(1)
+        await _press(app, pilot, "#grange-confirm")
+        await _until(pilot, lambda: len(g.statements) == 2)
+        assert json.loads(p.read_text())["grange_tls_keys"] == {f"127.0.0.1:{g.port}": new.hash}
+
+    _run(app, steps)
+
+
+def test_each_grange_is_asked_about_by_itself_and_one_confirmed_stays_so(signed, farm):
+    a, b = signed(), signed(tls=TlsKey())
+    app, p = farm(a, grange_tls_keys={f"127.0.0.1:{a.port}": HELD})
+
+    async def steps(app, pilot):
+        await _until(pilot, lambda: a.statements)
+        app.grange_goes_to("127.0.0.1", b.port)
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        assert app.grange_fingerprint() == (("127.0.0.1", b.port), b.server.key.hash, "")
+        assert [len(s["agents"]) for s in a.statements] == [1, 0], "the first was told that these sessions go"
+        assert b.calls == []
+        app.grange_goes_to("127.0.0.1", a.port)          # back: it is not asked about again
+        assert app.grange_fingerprint() is None
+        await _until(pilot, lambda: len(a.statements) == 3)
+
+    _run(app, steps)
+
+
+def test_a_grange_on_another_computer_is_compared_with_what_its_user_sent(signed, farm):
+    g = signed()
+    app, _ = farm(g)
+
+    async def steps(app, pilot):
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        app.grange_fingerprint = lambda: (("barn.local", 7788), HELD, "")
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        assert "the TLS key the grange's user sent you, by a way nobody on the network can change" in _asked(app)[0]
+
+    _run(app, steps)
+
+
+def test_turned_off_nothing_is_asked_and_turned_on_again_the_grange_shows_it_afresh(signed, farm):
+    g, new = signed(), TlsKey()
+    app, _ = farm(g)
+
+    async def steps(app, pilot):
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        await pilot.press("g")
+        await pilot.pause(0.3)
+        assert app.grange_fingerprint() is None and app.grange_words() == "Off: nothing is sent."
+        g.server.key = new
+        await pilot.press("g")
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        assert app.grange_fingerprint()[1] == new.hash and g.calls == []
+
+    _run(app, steps)
+
+
+def test_only_the_fingerprint_on_the_screen_is_confirmed(signed, farm):
+    g = signed()
+    app, _ = farm(g)
+
+    async def steps(app, pilot):
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        at, shown, _held = app.grange_fingerprint()
+        app.grange_fingerprint_settled(at, OTHER, "")                    # not the one it showed
+        app.grange_fingerprint_settled(("127.0.0.1", 1), shown, "")      # nor there
+        assert app.settings.grange_tls_keys == {} and app.grange_fingerprint() is not None
+
+    _run(app, steps)
+
+
+def test_the_log_says_that_one_was_shown_and_confirmed_without_an_address(signed, farm):
+    kept, log = [], logging.getLogger("agent_farm")
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            kept.append(record.getMessage())
+
+    g = signed()
+    app, _ = farm(g, grange_host="localhost")
+    keep = Keep()
+    log.addHandler(keep)
+
+    async def steps(app, pilot):
+        await _until(pilot, lambda: app.grange_fingerprint() is not None)
+        app.grange_fingerprint_settled(*app.grange_fingerprint())
+
+    try:
+        _run(app, steps)
+    finally:
+        log.removeHandler(keep)
+    assert f"the grange on port {g.port} shows a fingerprint that nobody has confirmed; nothing is sent to it" in kept
+    assert f"the fingerprint of the grange on port {g.port} was confirmed" in kept

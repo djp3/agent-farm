@@ -13,8 +13,9 @@ import pytest
 import grange
 import grange_key
 from grange_standins import AGENTS, KEY, OTHER_KEY, SIX, Signed, lead, verifies
+from tls_standins import confirmed
 
-REAL_PUT = grange.put_statement     # conftest replaces the module's copy for every test
+REAL_PUT = confirmed()              # conftest replaces the module's copy for every test
 
 
 @pytest.fixture

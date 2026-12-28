@@ -21,13 +21,13 @@ import settings as settings_module
 from collector import Instance
 from grange_standins import AGENTS, Signed, lead
 from settings import Settings
+from tls_standins import confirmed
 
-REAL_PUT = grange.put_statement     # conftest replaces the module's copy for every test
+REAL_PUT = confirmed()              # conftest replaces the module's copy for every test
 ON = [{"pattern": r"^proj-\d+", "enabled": True}]
 EXPECTED = [{"github_account": "octo-cat", "agent_name": "proj-12 fix tests", "state": "waiting"},
             {"github_account": "octo-cat", "agent_name": "proj-7 docs", "state": "idle"}]
 HERE = grange.HOST
-CAUTION = "crosses the network as it is, not encrypted"
 
 
 # ---- the settings and the environment ----------------------------------------------------
@@ -256,8 +256,8 @@ def test_a_grange_here_is_named_by_its_port_and_one_elsewhere_by_its_address():
     (grange.Reply(401, "the group 'default'", found="no group"),
      "On, but the grange at barn.local:7791 does not carry the group 'default'. Trying again every 20 s."),
     (grange.Reply(404, found="too old"),
-     "On, but the grange at barn.local:7791 is older than agent-grange 1.2.0, the first to take what this "
-     "agent-farm sends (make update brings it up to date). Trying again every 20 s."),
+     "On, but the grange at barn.local:7791 is older than agent-grange 1.5.0, the first whose port "
+     "is encrypted (make update brings it up to date). Trying again every 20 s."),
 ])
 def test_the_status_line_names_a_grange_elsewhere_by_its_address(reply, words):
     status = grange.Reporter()
@@ -279,8 +279,8 @@ def test_the_log_has_no_address_of_another_computer(caplog):
                     "no agent-grange on another computer, port 7791; trying every 20 s",
                     "agent-grange on another computer, port 7791: no answer in 3 s",
                     "agent-grange on another computer, port 7791 refused the statement (401, key_removed)",
-                    "agent-grange on another computer, port 7791 is older than agent-grange 1.2.0 and takes no "
-                    "statement until make update"]
+                    "agent-grange on another computer, port 7791 is older than agent-grange 1.5.0 and is sent "
+                    "nothing until make update"]
 
 
 # ---- the app ---------------------------------------------------------------------------
@@ -354,7 +354,7 @@ def test_the_environment_names_the_grange_for_the_run_and_the_settings_file_is_n
         assert app.screen.query_one("#grange-host").value == "barn.local", "the fields hold what is saved"
         assert "AGENT_FARM_GRANGE names 192.168.1.20:17981: agent-farm starts with that, over what is saved here." \
             in _status(app)
-        assert "sent to 192.168.1.20:17981" in _status(app) and CAUTION in _status(app)
+        assert "sent to 192.168.1.20:17981" in _status(app)
         app.screen.query_one("#grange-host").focus()
         await pilot.press("tab", "tab", "tab")           # through both fields, changing neither
         await pilot.pause(0.3)
@@ -375,7 +375,7 @@ def test_the_address_and_the_port_are_typed_in_the_panel_and_the_lists_go_there_
         await pilot.press("s")
         await pilot.pause(0.2)
         host, port = app.screen.query_one("#grange-host"), app.screen.query_one("#grange-port")
-        assert (host.value, port.value) == ("127.0.0.1", "7788") and CAUTION not in _status(app)
+        assert (host.value, port.value) == ("127.0.0.1", "7788")
         host.focus()
         host.value = "Barn.Local"
         await pilot.press("enter")
@@ -385,7 +385,6 @@ def test_the_address_and_the_port_are_typed_in_the_panel_and_the_lists_go_there_
         assert grange_pushes.stands[1:] == [grange.FAREWELL_S, grange.LIFETIME_S]
         assert host.value == "barn.local" and json.loads(p.read_text())["grange_host"] == "barn.local"
         await _until(pilot, lambda: "2 sessions signed and sent to barn.local:7788" in _status(app))
-        assert CAUTION in _status(app)
         port.focus()
         port.value = "17981"
         await pilot.press("tab")                         # leaving the field saves it as Enter does
@@ -399,7 +398,6 @@ def test_the_address_and_the_port_are_typed_in_the_panel_and_the_lists_go_there_
         assert _went(grange_pushes)[5:] == [("barn.local", 17981, 0), (HERE, 17981, 2)]
         assert host.value == "127.0.0.1" and json.loads(p.read_text())["grange_host"] == "127.0.0.1"
         await _until(pilot, lambda: "sent to port 17981" in _status(app))
-        assert CAUTION not in _status(app)
         await pilot.press("escape")
 
     _run(app, steps)
@@ -477,7 +475,7 @@ def test_an_answer_from_the_grange_left_behind_says_nothing_of_the_one_now_named
     waiting out the twenty seconds a failure would cost."""
     hold, calls = threading.Event(), []
 
-    def put(port, who, agents, stands_s=grange.LIFETIME_S, limit=None, last=False, host=grange.HOST):
+    def put(port, who, agents, stands_s=grange.LIFETIME_S, limit=None, last=False, host=grange.HOST, held=""):
         calls.append((host, port, len(agents)))
         who.key_serial = who.key_serial or 1
         if len(calls) == 1:
