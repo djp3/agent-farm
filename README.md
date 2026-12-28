@@ -307,7 +307,7 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
 - **Report to agent-grange** (off; `g` turns it on and off from anywhere): shares the
   sessions you pick with your team through [agent-grange](https://github.com/djp3/agent-grange),
   which runs on your computer, as a rule, and passes them on to your teammates' boards. It needs
-  agent-grange 1.2.0 or later. Three things go for each session: its name, its state (busy,
+  agent-grange 1.5.0 or later. Three things go for each session: its name, its state (busy,
   waiting, idle, shell, dead or unknown) and your GitHub login as its account. Nothing from
   transcripts, no folders, no times.
 
@@ -322,6 +322,15 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
     is the grange on your own computer. [A grange somewhere else](#a-grange-somewhere-else)
     is named here: type its address, an IP address or a host's name, or its port, and Enter
     saves it.
+  - **The grange's fingerprint**: every request goes encrypted, and only to a grange you have
+    confirmed. The first time agent-farm reaches one it sends nothing, and shows here the
+    fingerprint the grange gave, `sha256:` and 64 digits. Compare it with the TLS key that
+    `make up` prints in agent-grange (`make info` prints it again), or, for a grange on another
+    computer, with the one its user sent you, and press the button if they are the same.
+    agent-farm keeps it for that address and port and does not ask again. A grange that shows
+    another one later is sent nothing, and both are shown: it has a new key (`make new-tls-key`
+    makes one, and so does a lost volume), or something else answers there. When you know that
+    the key is new, forget the old one with the button there, and confirm the new one.
   - **Your GitHub login**: the one `gh` is signed in with on github.com, or the one you type
     (Enter saves it). With neither, nothing is sent.
   - **The lead agent id**: the name this computer's sessions go under on the boards, which
@@ -358,14 +367,16 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
   - **How it is going**, under the fields and in the fleet line's tooltip: how many sessions
     the grange accepted and when, or what is in the way. On this computer that can be no
     lead agent id, no key file where it was looked for, a key file that needs its
-    passphrase, or a key that its entry file says is not this lead agent's. On the grange's
+    passphrase, a key that its entry file says is not this lead agent's, or a fingerprint
+    that nobody has confirmed or that is not the one confirmed. On the grange's
     side: none is running (`make up` in agent-grange starts it), or nothing answers at the
     address you gave;
-    it is out of date, or older than 1.2.0 (`make update`); it does not carry your
+    it is out of date, or older than 1.5.0 (`make update`); it does not carry your
     group; it remembers no key for this computer yet, which your super user sends with
     `make new-key` or `make reload-key`; it remembers another key than the one in your
     key file; or its clock and this computer's differ, by how much. agent-farm keeps trying
-    every 20 seconds either way.
+    every 20 seconds, except that a grange whose fingerprint waits for you is not asked again
+    until you have seen to it, or turned reporting off and on.
 
   #### A grange somewhere else
 
@@ -390,24 +401,23 @@ The alternatives, chosen in Settings, are **activity** (most recent transcript e
     [agent-grange-viz](https://github.com/djp3/agent-grange-viz) takes in
     `AGENT_GRANGE_VIZ_GRANGE` for the grange it reads.
 
-  Up to agent-grange 1.3.0 a grange opens its port to its own computer only. So the port of
-  a grange on another computer has to be brought to you, and SSH does that and asks who you
-  are:
+  A grange's port is open to its own computer only, until its user opens it to others with
+  `GRANGE_PUBLISH_ADDRESS` in agent-grange. One that is not opened can be brought to you by SSH:
 
       ssh -N -L 17788:127.0.0.1:7788 you@the-other-computer
 
   While that runs the grange is at `127.0.0.1`, port `17788`.
 
-  From agent-grange 1.3.0 a grange answers only requests that are signed with a key it
-  knows, which is what lets a later release open its port to other computers. agent-farm
-  signs each of its requests with the lead agent's key, the one it signs the lists with, and
-  holds no other key. An older grange passes that signature over.
+  Either way agent-farm asks you to confirm the grange's fingerprint the first time, for each
+  address and port it is given. Get it from the grange's user by a way that nobody on the
+  network can change: in person, by voice, or in a message you both trust. It is no secret, but
+  one that came over the network you are checking proves nothing.
 
-  What a signature does not do is hide anything. Outside a tunnel, your login and each
-  session's name and state cross the network between the two computers as they are, not
-  encrypted, and the grange's answers are not signed. So give the address of a grange on
-  another computer only on a network you trust. The lists are signed, so nobody on the way
-  can put other sessions on the boards under your name.
+  What is sent is encrypted (TLS 1.3, with a post-quantum key exchange), so your login and each
+  session's name and state cannot be read on the way, and a grange that does not have the key
+  you confirmed is sent nothing. The lists are signed besides, so nobody can put other sessions
+  on the boards under your name. agent-farm never goes back to an unencrypted connection: a
+  grange older than 1.5.0, which has no other, gets nothing until it is updated.
 
 The settings are kept in a JSON file ([where it is](#files-and-logs)). On the Mac, **Monitor ▸ Reveal
 Settings File** shows it; until you change a setting or drag the divider there is no file yet, and it
@@ -619,7 +629,7 @@ particular conversation. See the
 [Codex session sharing guide](docs/codex-session-sharing.md) for setup and event details.
 
 With reporting on, the matching sessions go to agent-grange as one `PUT` to
-`http://127.0.0.1:7788/v1/statement`, or to the address and port the settings name: a
+`https://127.0.0.1:7788/v1/statement`, or to the address and port the settings name: a
 statement, which is the list
 (`{"github_account", "agent_name", "state"}` for each session) with the lead agent's id, its
 group, two serial numbers and the time it expires, and an ML-DSA-44 signature over all of
@@ -628,7 +638,9 @@ that. Before the first, agent-farm asks the grange which key it remembers for th
 file beside the key file says under which group and key serial to sign; agent-farm cannot
 check the super user's signature on it, and the grange, which can, still decides. Each
 request carries a signature of its own too, in six `Grange-` headers: the same key's, over
-the method, the path, the time and a hash of the body. With the grange on your own
+the method, the path, the time and a hash of the body. Each goes over an encrypted connection of
+its own, and before anything is sent on it the grange has to prove the TLS key whose fingerprint
+you confirmed (`grange_tls_keys` in the settings file, by address and port). With the grange on your own
 computer the requests never leave it. agent-grange carries the statement to the rest of the
 team, and every grange checks the signature for itself.
 

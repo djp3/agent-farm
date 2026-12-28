@@ -35,3 +35,10 @@ jobs:
           scripts/build_deb.sh
           dpkg-deb -f "dist/agent-farm_$(tr -d '[:space:]' < VERSION)_amd64.deb" \
             Package Version Architecture Depends
+      # The Python here is built on Ubuntu's OpenSSL 3.0, which cannot reach a grange, so what
+      # the package carries is tried, and not only what the tests above ran on.
+      - name: The packaged core reports to a grange
+        run: |
+          dpkg-deb -x "dist/agent-farm_$(tr -d '[:space:]' < VERSION)_amd64.deb" "$RUNNER_TEMP/deb"
+          AGENT_FARM_CORE="$RUNNER_TEMP/deb/usr/lib/agent-farm/core/agent-farm-core" \
+            .venv/bin/python -m pytest -q tests/test_grange_core.py
